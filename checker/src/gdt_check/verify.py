@@ -363,6 +363,30 @@ class _Singular(Exception):
     pass
 
 
+def _dissection(across: int, up: int) -> NDArray[np.int64]:
+    """Nested-dissection order of the nodes of a grid: both halves first, then the line between
+    them. This keeps the factorization small and does not affect the solution."""
+    out: list[NDArray[np.int64]] = []
+
+    def split(i0: int, i1: int, j0: int, j1: int) -> None:
+        if i1 <= i0 or j1 <= j0:
+            return
+        if (i1 - i0) * (j1 - j0) <= 16:
+            out.append((np.arange(j0, j1)[:, None] * across + np.arange(i0, i1)).ravel())
+        elif i1 - i0 >= j1 - j0:
+            middle = (i0 + i1) // 2
+            split(i0, middle, j0, j1)
+            split(middle + 1, i1, j0, j1)
+            out.append(np.arange(j0, j1) * across + middle)
+        else:
+            middle = (j0 + j1) // 2
+            split(i0, i1, j0, middle)
+            split(i0, i1, middle + 1, j1)
+            out.append(middle * across + np.arange(i0, i1))
+    split(0, across, 0, up)
+    return np.concatenate(out)
+
+
 class _FE:
     """Closed-form Q4 plane-stress element (as in Sigmund's 99-line code)."""
 
@@ -382,24 +406,27 @@ class _FE:
     def _solve(self, density: FArr) -> tuple[list[FArr], float]:
         m = self.mesh
         n = 2 * m.n_nodes
-        rows = np.repeat(self.edof, 8, axis=1).ravel()
-        cols = np.tile(self.edof, (1, 8)).ravel()
-        vals = (self.ke.ravel()[None, :] * (self.e0 * density)[:, None]).ravel()
-        k = sp.coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
+        elements = np.flatnonzero(density > 0)
         active = np.zeros(n, dtype=bool)
-        active[self.edof[density > 0].ravel()] = True
-        free = np.flatnonzero(active & ~m.fixed)
+        active[self.edof[elements].ravel()] = True
         for f in m.forces:
             if np.any(f[~active] != 0):
                 raise _Singular("a load acts on a node that no material touches")
-        kff = k[free][:, free].tocsc()
+        nodes = _dissection(m.nx + 1, m.ny + 1)
+        free = np.stack([2 * nodes, 2 * nodes + 1], axis=1).ravel()
+        free = free[(active & ~m.fixed)[free]]
+        number = np.full(n, -1, dtype=np.int32)
+        number[free] = np.arange(free.size)
+        kff = self._stiffness(number[self.edof[elements]], density[elements], free.size)
+        try:
+            with np.errstate(all="raise"):
+                factors = spla.splu(kff, permc_spec="NATURAL", diag_pivot_thresh=0.0,
+                                    options={"SymmetricMode": True})
+        except (RuntimeError, FloatingPointError) as exc:
+            raise _Singular(f"stiffness matrix is singular ({exc})") from None
         us, worst = [], 0.0
         for f in m.forces:
-            with np.errstate(all="raise"):
-                try:
-                    uf = spla.spsolve(kff, f[free])
-                except (RuntimeError, FloatingPointError, spla.MatrixRankWarning) as exc:
-                    raise _Singular(f"stiffness matrix is singular ({exc})") from None
+            uf = factors.solve(f[free])
             if not np.all(np.isfinite(uf)):
                 raise _Singular("stiffness matrix is singular (non-finite displacements)")
             res = float(np.linalg.norm(kff @ uf - f[free]) / max(np.linalg.norm(f[free]), 1e-300))
@@ -411,6 +438,18 @@ class _FE:
             u[free] = uf
             us.append(u)
         return us, worst
+
+    def _stiffness(self, dofs: NDArray[np.int32], density: FArr, size: int) -> sp.csc_matrix:
+        """Assembled in slices, because the triplets of a fine mesh need a lot of memory."""
+        total = sp.csc_matrix((size, size))
+        for part in np.array_split(np.arange(dofs.shape[0]), dofs.shape[0] // 200_000 + 1):
+            rows = np.repeat(dofs[part], 8, axis=1).ravel()
+            cols = np.tile(dofs[part], (1, 8)).ravel()
+            vals = (self.ke.ravel()[None, :] * (self.e0 * density[part])[:, None]).ravel()
+            keep = (rows >= 0) & (cols >= 0)
+            total = total + sp.csc_matrix((vals[keep], (rows[keep], cols[keep])),
+                                          shape=(size, size))
+        return total
 
     def compliance(self, density: FArr) -> tuple[float, float]:
         us, res = self._solve(density)

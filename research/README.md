@@ -9,4 +9,7 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `clamp.py`, `c5.py` | Faded translation for clamped supports and search over its profile |
 | `dec.py` | Splits the gap into the shares of design, mesh and bound |
 | `mr.py`, `beam_common.py` | Coarse-to-fine optimization with different schedules |
+| `fade_search.py` | Best parameters of the faded translation |
+| `restart_variants.py` | Member sizes and schedules on the finer meshes |
+| `ordering.py` | Fill-in of two matrix orderings |
 | `pic.py` | Pictures of designs |

@@ -132,8 +132,9 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
                           f"{lb_adj:.6g} N mm; this design's compliance is {ub:.6g} N mm, "
                           f"at most {100 * gap:.2f} % above the best possible."),
         }
-    cert["shape_bounds"] = _shape_bounds(problem, design)
     cert["stress_check"] = stress.check(problem, model, design, sol)
+    model.release()
+    cert["shape_bounds"] = _shape_bounds(problem, design)
     return cert
 
 

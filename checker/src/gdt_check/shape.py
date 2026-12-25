@@ -337,7 +337,7 @@ def _faded_lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, 
             raise ProofError("the reference field has wrong end values")
         slope = np.zeros(nx)
         slope[:ramp] = kappa / ramp
-        strength = np.abs(slope) * ny / np.pi
+        strength = np.abs(slope) * ny / (2 * np.pi)
         full = np.zeros((ny + 1, nx, 2))
         full[:, :ramp] = q
         dq = np.diff(full, axis=0)

@@ -10,7 +10,7 @@ Goal: a certified gap of at most 5 % against every shape, for all typical setups
 | Beam on rollers | 50 % | 4.9 % (960 × 320) | met |
 | Beam on rollers | 30 % | 12.4 % (480 × 160, experiment) | open |
 | Clamped panel | 70 % | 4.3 % (480 × 240) | met |
-| Clamped panel | 50 % | 7.0 % (640 × 320) | open |
+| Clamped panel | 50 % | 4.7 % (1280 × 640) | met |
 
 ## Entries
 
@@ -42,8 +42,30 @@ The engine uses 2.5. The differences between 2.0 and 2.5 are small in two of thr
 
 **10. Do more sample points sharpen the lower bound?** Yes, for free. 5 × 5 instead of 3 × 3 points per element: 0.12 points.
 
+**11. Is the estimate inside the ramp (ADR 0002) as tight as it can be?** No, it was too coarse by a factor of 2. The deviation from the reference is zero at both ends of each line, so it is a closed curve and H/(2π) holds instead of H/π. 4000 random curves stay below it and an ellipse reaches it. Gain over the plain bound on 60 × 30 with the best parameters:
+
+| Material | H/π | H/(2π) |
+| --- | --- | --- |
+| 30 % | 4.6 % | 6.5 % |
+| 50 % | 3.1 % | 4.1 % |
+| 70 % | 1.4 % | 1.8 % |
+
+The certified gap of the unchanged 640 × 320 design fell from 7.0 % to 5.6 %, together with a finer search over the parameters.
+
+**12. Does another ramp shape help now?** No. Exponents from 0.8 to 1.6 stay within 0.12 points; the linear ramp is within 0.02 of the best.
+
+**13. Would it help to subtract the estimate only from the slowly varying part of the stress?** No, by a calculation on paper, not tested numerically: the best multipliers convexify each cell, and that gives back the present relaxation.
+
+**14. Do other restart schedules or thinner members give better designs?** No. Seven variants on 320 × 160 lie between 7.2 % and 7.5 %; the present one is among the best. Resolution matters: 7.2 % on 320 × 160, 5.6 % on 640 × 320, 4.7 % on 1280 × 640.
+
+**15. Why did the optimizer's last stage waste steps?** On 1280 × 640 it jumped between a good design (106.9) and a bad one (116.3) for 50 steps and stopped on the bad one. It now returns the stiffest of the last 10 designs and stops when jumping brings no progress. A first version that took the best design of the whole stage was worse on small meshes (60 × 20 beam: 20.8 % instead of 16.3 % on the mesh) and was dropped.
+
+**16. Cheaper bounds and checks.** Solving the relaxations mesh by mesh gives the same or slightly better bounds: 56 s instead of 232 s for the clamped panel on 640 × 320. In the checker a nested-dissection order halves the factorization; before that, it ran out of 8 GB on 1280 × 640. Now it needs 58 s and 5.2 GB.
+
+Certified and checked with the final code of this cycle: `clamped_half.json` 4.71 % (19 min), `beam_half.json` 4.86 % (5.5 min), `beam.json` 3.46 % (1.5 min), on two cores.
+
 ## Open questions
 
-- 30 % material, and the clamped panel at 50 %: finer meshes, or a better bound? At 30 % the bound alone leaves about 2.5 points.
+- 30 % material: finer meshes, or a better bound? For the beam the bound alone leaves about 2.5 points.
 - Supports on two or more sides (for example a beam clamped at both ends).
 - Evaluating the upper bound on a refined mesh would gain up to 0.3 points (entry 6). Is that worth the larger certificate?

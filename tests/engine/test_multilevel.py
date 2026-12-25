@@ -53,3 +53,13 @@ def test_stopping_on_the_coarse_mesh_still_returns_a_design(small_base: None) ->
     assert result.certificate["optimizer"]["iterations"] == 30
     assert result.certificate["bounds"]["status"] == "certified"
     assert np.asarray(result.design).size == 800
+
+
+def test_optimizer_returns_its_best_design_not_its_last(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(multilevel, "SECOND_SCHEDULE_ELEMENTS", 0)
+    seen: list[float] = []
+    result = gdt.optimize(cantilever(nx=40, ny=20), progress=lambda _, c, *__: seen.append(c))
+    final = result.certificate["optimizer"]["final_continuous_compliance_Nmm"]
+    assert final <= min(seen[-5:]) * (1 + 1e-12)
+    assert final in seen

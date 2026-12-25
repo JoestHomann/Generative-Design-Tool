@@ -3,6 +3,7 @@ for designs on the mesh."""
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 import gdt
@@ -100,3 +101,22 @@ def test_clamped_solid_part_keeps_the_bounds_in_order() -> None:
     setup = clamped_panel_on("left", budget=1.0)
     b = shape_bounds(setup)
     assert b["plain_lower_bound_Nmm"] <= b["lower_bound_Nmm"] < b["upper_bound_Nmm"]
+
+
+def test_area_inequality_behind_the_faded_translation() -> None:
+    """A closed curve over a line of length H encloses at most what an ellipse does."""
+    rng = np.random.default_rng(3)
+    t = np.linspace(0.0, 1.0, 2001)
+
+    def ratio(r: np.ndarray) -> float:
+        d = np.diff(r) * 2000
+        swept = abs(float(np.sum(r[0, :-1] * r[1, 1:] - r[1, :-1] * r[0, 1:])))
+        return swept / (2 * float(np.sqrt(np.mean(d[0]**2) * np.mean(d[1]**2))))
+
+    ellipse = np.array([3 * np.sin(2 * np.pi * t), 1 - np.cos(2 * np.pi * t)])
+    assert ratio(ellipse) == pytest.approx(1 / (2 * np.pi), rel=1e-5)
+    for _ in range(300):
+        k = np.arange(1, 7)[:, None]
+        waves = np.vstack([np.sin(k * np.pi * t), 1 - np.cos(2 * k * np.pi * t)])
+        assert ratio(rng.normal(size=(2, 12)) / np.tile(k.ravel(), 2) @ waves) \
+            <= 1 / (2 * np.pi) * (1 + 1e-6)

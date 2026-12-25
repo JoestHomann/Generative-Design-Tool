@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "envelope": {
+    "width_mm": 80.0,
+    "height_mm": 40.0,
+    "thickness_mm": 5.0
+  },
+  "mesh": {
+    "nx": 1280,
+    "ny": 640
+  },
+  "material": {
+    "id": "ti-6al-4v"
+  },
+  "material_budget": 0.5,
+  "min_member_size_mm": 0.125,
+  "preserved_regions": [],
+  "keep_out_regions": [],
+  "supports": [
+    {
+      "x_mm": 0.0,
+      "y_mm": 0.0,
+      "width_mm": 0.0,
+      "height_mm": 40.0,
+      "fix": "xy"
+    }
+  ],
+  "load_cases": [
+    {
+      "name": "shear",
+      "weight": 1.0,
+      "loads": [
+        {
+          "type": "edge",
+          "edge": "right",
+          "from_mm": 12.0,
+          "to_mm": 28.0,
+          "fx_N": 0.0,
+          "fy_N": -1000.0
+        }
+      ]
+    }
+  ]
+}

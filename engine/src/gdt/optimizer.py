@@ -6,6 +6,7 @@ fixed solid and keep-out elements fixed empty. The update rule is Optimality Cri
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -37,6 +38,7 @@ STAGES_REFINE = ((2.0, 2.0), (2.0, 4.0), (2.0, 8.0), (2.0, 16.0), (3.0, 16.0), (
 STAGE_ITERATIONS = 20
 FINAL_STAGE_ITERATIONS = 60
 STALL_WINDOW = 10
+JUMP_WINDOW = 25
 STALL_TOL = 1e-3
 
 
@@ -122,6 +124,10 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
     it = 0
     last_complete_x = x.copy()
     history: list[float] = []
+    # The last designs of the final stage. At full sharpness the update can jump back and forth
+    # between a good and a bad design, so the stiffest of them is returned, not the last.
+    recent: deque[tuple[float, FloatArray, FloatArray, FloatArray, float]] = deque(
+        maxlen=STALL_WINDOW)
     try:
         while it < problem.settings.max_iterations:
             it += 1
@@ -154,6 +160,8 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
                 else:
                     hi = lam
                     xnew = cand
+            if stage == len(stages) - 1:
+                recent.append((compliance, x.copy(), dc_x, dv_x, lam))
             change = float(np.abs(xnew - x).max()) if n_free else 0.0
             x = xnew
             last_complete_x = x.copy()
@@ -164,6 +172,7 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
             if stage < len(stages) - 1:
                 if settled or since_stage >= STAGE_ITERATIONS:
                     stage, since_stage = stage + 1, 0
+                    history.clear()  # compliances of different stages are not comparable
                     penalty, beta = stages[stage]
             elif settled or (since_stage > STALL_WINDOW and _stalled(history)) \
                     or since_stage >= FINAL_STAGE_ITERATIONS:
@@ -173,6 +182,8 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
         interrupted = True
         x = last_complete_x  # an interrupt mid-iteration must not leave a half-updated x
 
+    if recent:
+        compliance, x, dc_x, dv_x, lam = min(recent, key=lambda r: r[0])
     _, xp = physical(x, beta)
     # KKT residual of the final continuous design (bound-projected gradient of the Lagrangian)
     g = dc_x + lam * dv_x
@@ -183,8 +194,13 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
 
 
 def _stalled(history: list[float]) -> bool:
-    """Compliance changed by less than STALL_TOL (relative) over the last STALL_WINDOW steps."""
+    """Compliance changed by less than STALL_TOL (relative) over the last STALL_WINDOW steps, or
+    JUMP_WINDOW steps of jumping back and forth have not improved on the best one."""
     if len(history) <= STALL_WINDOW:
         return False
-    recent = history[-STALL_WINDOW - 1:]
-    return (max(recent) - min(recent)) <= STALL_TOL * abs(recent[-1])
+    last = history[-STALL_WINDOW - 1:]
+    if max(last) - min(last) <= STALL_TOL * abs(last[-1]):
+        return True
+    return len(history) > JUMP_WINDOW and (
+        min(history[:-JUMP_WINDOW]) - min(history[-JUMP_WINDOW:])
+        <= STALL_TOL * abs(min(history)))

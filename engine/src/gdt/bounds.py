@@ -29,7 +29,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from . import fem, topology
-from .setup import Problem
+from .setup import Problem, coarser
 
 FloatArray = NDArray[np.float64]
 
@@ -37,6 +37,7 @@ X_MIN = 1e-6
 MOVE = 0.5
 MAX_ITERATIONS = 400
 REL_TOL = 1e-3
+DIRECT_ELEMENTS = 20_000  # larger meshes start from the solution on a coarser one
 
 
 @dataclass
@@ -76,6 +77,11 @@ def lower_bound(problem: Problem, model: fem.Model) -> LowerBound:
     x[fixed_one] = 1.0
     if free.any():
         x[free] = np.clip(room / free.sum(), X_MIN, 1.0)
+        coarse = coarser(problem) if n > DIRECT_ELEMENTS else None
+        if coarse is not None:
+            start = lower_bound(coarse, fem.Model(coarse)).relaxed_design
+            fine = np.repeat(np.repeat(start.reshape(coarse.ny, coarse.nx), 2, axis=0), 2, axis=1)
+            x[free] = np.clip(fine.ravel()[free], X_MIN, 1.0)
 
     best = LowerBound(-np.inf, x.copy(), np.inf, 0, 0.0)
     for it in range(1, MAX_ITERATIONS + 1):

@@ -117,6 +117,10 @@ class Model:
             linsolve.SpdSolver())
         return self._pattern
 
+    def release(self) -> None:
+        """Free the factorization, which is large on fine meshes. It is rebuilt when needed."""
+        self._pattern = None
+
     def solve(self, element_modulus: FloatArray) -> Solution:
         p = self._structure(element_modulus > 0)
         data = np.bincount(p.slot, weights=p.unit_value * element_modulus[p.element],

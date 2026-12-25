@@ -15,17 +15,19 @@ unit elements, E t = 1; H is the height of the envelope.
    K = integral of kappa G x dG along the three unsupported sides, a known number. On every
    line x = const inside the ramp, p is known at both ends (0 and the total load).
 3. For any reference q(x, y) with the same end values, split p = q + r. The part linear in r is
-   integrated by parts. For the quadratic part, r vanishes at both ends of the line, so by
-   Wirtinger's inequality and for any alpha > 0
+   integrated by parts. For the quadratic part, r vanishes at both ends of the line, so it
+   traces a closed curve and the integral is twice the area the curve encloses. With m the
+   mean of r1, it equals 2 * integral (r1 - m) r2' dy, and Wirtinger's inequality for periodic
+   functions with zero mean gives for any alpha > 0 (equality for an ellipse)
 
-       |integral (r1 r2' - r2 r1') dy| <= (H / pi) integral (alpha r2'^2 + r1'^2 / alpha) dy.
+       |integral (r1 r2' - r2 r1') dy| <= (H / 2 pi) integral (alpha r2'^2 + r1'^2 / alpha) dy.
 
 4. Altogether, for every shape and with b the derivative stresses of q (bxx = q2', bxy = -q1'),
 
        compliance >= K + integral kappa' (q1 q2' - q2 q1') - M(b)
                      + min over s of [ integral R(s) + 2 e : s ],
-       M(s) = (|kappa'| H / pi) (alpha sxx^2 + sxy^2 / alpha),   R = a_(nu + kappa) - M,
-       e = (-kappa' q1 + |kappa'| (H/pi) alpha bxx,  0,  -kappa' q2 + |kappa'| (H/pi) bxy/alpha)
+       M(s) = (|kappa'| H / 2 pi) (alpha sxx^2 + sxy^2 / alpha),   R = a_(nu + kappa) - M,
+       e = (-kappa' q1 + |kappa'| (H/2pi) alpha bxx,  0,  -kappa' q2 + |kappa'| (H/2pi) bxy/alpha)
 
    (e in engineering notation: the last entry multiplies sxy). R must be positive definite.
 5. The remaining minimum is a relaxation like the plain one, with compliance matrix R and
@@ -46,7 +48,7 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.optimize import minimize_scalar
+from scipy.optimize import minimize, minimize_scalar
 
 from . import fem, setup, topology
 from .setup import Problem
@@ -54,14 +56,16 @@ from .setup import Problem
 FloatArray = NDArray[np.float64]
 
 SIDES = ("left", "right", "bottom", "top")
-FIRST_KAPPA_SHARE = 0.8     # of the largest admissible 1 - nu
-RAMPS = (0.35, 0.55, 0.8)   # ramp length relative to H
+FIRST_KAPPA_SHARE = 0.85    # of the largest admissible 1 - nu
+RAMPS = (0.3, 0.5, 0.8)    # ramp length relative to H
 ALPHAS = (0.45, 0.65)
+POLISH_EVALUATIONS = 40     # of the search around the best trial
 ITERATIONS = 60
 TOLERANCE = 1e-3
 REFERENCE_UPDATES = 4
-_GRID = (0.0, 0.5, 1.0)
-_WEIGHTS = np.outer([0.25, 0.5, 0.25], [0.25, 0.5, 0.25])
+_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)
+_CENTRE = 2
+_WEIGHTS = np.outer([0.125, 0.25, 0.25, 0.25, 0.125], [0.125, 0.25, 0.25, 0.25, 0.125])
 _G = 0.5 / np.sqrt(3.0)
 _GAUSS = [(0.5 + a * _G, 0.5 + b * _G) for a in (-1, 1) for b in (-1, 1)]
 
@@ -146,17 +150,17 @@ class Fade:
 
 @dataclass
 class _Materials:
-    """R^-1 at the left border, centre and right border of every column."""
+    """R^-1 at the positions _GRID across every column."""
 
     slope: FloatArray
-    strength: FloatArray            # |kappa'| H / pi per column
-    stiffness: list[FloatArray]     # three arrays (nx, 3, 3)
+    strength: FloatArray            # |kappa'| H / (2 pi) per column
+    stiffness: list[FloatArray]     # arrays (nx, 3, 3)
 
 
 def _materials(nx: int, ny: int, nu: float, fade: Fade) -> _Materials | None:
     border = fade.profile(nx)
     slope = np.diff(border)
-    strength = np.abs(slope) * ny / np.pi
+    strength = np.abs(slope) * ny / (2 * np.pi)
     out = []
     for x in _GRID:
         v = nu + border[:-1] * (1 - x) + border[1:] * x
@@ -197,9 +201,9 @@ class _Case:
         self.swept = swept        # integral of G x dG over the unsupported sides
         self.dofs = fem.element_dofs(self.nx, self.ny).reshape(self.ny, self.nx, 8)
         self.model = fem.Model(replace(problem, load_cases=[problem.load_cases[index]]))
-        self.reference = self._straight()
+        self.reference = self.straight()
 
-    def _straight(self) -> FloatArray:
+    def straight(self) -> FloatArray:
         end = np.array([-self.total[1], self.total[0]])
         t = np.linspace(0.0, 1.0, self.ny + 1)[:, None, None]
         return np.broadcast_to(t * end, (self.ny + 1, self.nx, 2)).copy()
@@ -213,7 +217,7 @@ class _Case:
         self.ke = np.zeros((self.nx, 8, 8))
         self.load = np.zeros((self.ny, self.nx, 8))
         self.self_energy = np.zeros((self.ny, self.nx))
-        c = m.stiffness[1]
+        c = m.stiffness[_CENTRE]
         for x, y in _GAUSS:
             b = _strain_matrix(x, y)
             e = self.lower * (1 - y) + self.upper * y
@@ -234,7 +238,7 @@ class _Case:
         return energy
 
     def samples(self) -> FloatArray:
-        out = np.empty((self.ny, self.nx, 3, 3))
+        out = np.empty((self.ny, self.nx, len(_GRID), len(_GRID)))
         ue = self.u[self.dofs]
         for a, x in enumerate(_GRID):
             for b, y in enumerate(_GRID):
@@ -245,7 +249,7 @@ class _Case:
     def update_reference(self, density: FloatArray) -> None:
         """Take q from the stresses of the current relaxed solution."""
         d = self.u[self.dofs] @ _strain_matrix(0.5, 0.5).T - (self.lower + self.upper) / 2
-        s = np.einsum("cij,rcj->rci", self.m.stiffness[1], d) * density[..., None]
+        s = np.einsum("cij,rcj->rci", self.m.stiffness[_CENTRE], d) * density[..., None]
         q = np.zeros((self.ny + 1, self.nx, 2))
         q[1:, :, 0], q[1:, :, 1] = -np.cumsum(s[..., 2], axis=0), np.cumsum(s[..., 0], axis=0)
         end = np.array([-self.total[1], self.total[0]])
@@ -271,6 +275,7 @@ class Relaxation:
                  work: Any, max_ramp: int):
         self.problem = problem
         self.max_ramp = max_ramp
+        self.density: FloatArray | None = None   # the relaxed solution to start from
         self.work = work             # (case index, displacement) -> external work
         self.cases = [_Case(problem, k, totals[k], swept[k]) for k in range(len(totals))]
         shape = (problem.ny, problem.nx)
@@ -286,9 +291,20 @@ class Relaxation:
         self.usable = problem.free.reshape(shape)
         self.room = problem.budget * problem.n_elements - float(problem.preserved.sum())
 
+    def start_from(self, coarse: Relaxation) -> None:
+        """Take over density and references of the relaxation on the mesh with doubled element
+        size, so that few steps are left on this mesh."""
+        if coarse.density is not None:
+            self.density = np.repeat(np.repeat(coarse.density, 2, axis=0), 2, axis=1)
+        for mine, theirs in zip(self.cases, coarse.cases):
+            q = np.repeat(theirs.reference, 2, axis=1)
+            mine.reference = np.empty((mine.ny + 1, mine.nx, 2))
+            mine.reference[::2] = q
+            mine.reference[1::2] = (q[:-1] + q[1:]) / 2
+
     def evaluate(self, fades: list[Fade], updates: int) -> FadedBound | None:
         best: FadedBound | None = None
-        density = None
+        density = self.density
         for _ in range(updates):
             if not all(c.prepare(f) for c, f in zip(self.cases, fades)):
                 return None
@@ -298,6 +314,7 @@ class Relaxation:
                 best = bound
             for c in self.cases:
                 c.update_reference(density)
+            self.density = density
         return best
 
     def _optimize(self, density: FloatArray | None) -> FloatArray:
@@ -361,13 +378,38 @@ class Relaxation:
                             columns = max(2, min(round(ramp * ny), self.max_ramp))
                             trial = list(chosen)
                             trial[k] = Fade(kappa, columns, alpha)
-                            self.cases[k].reference = self.cases[k]._straight()
+                            self.cases[k].reference = self.cases[k].straight()
+                            self.density = None
                             bound = self.evaluate(trial, 2)
                             if bound is not None and bound.value > best:
                                 best, chosen, improved = bound.value, trial, True
                 if improved:
                     break
+            if chosen[k].kappa:
+                best, chosen = self._polish(k, chosen, best)
         return chosen
+
+    def _polish(self, k: int, chosen: list[Fade], best: float) -> tuple[float, list[Fade]]:
+        ny = self.problem.ny
+
+        def trial(z: FloatArray) -> list[Fade]:
+            columns = max(2, min(round(z[1] * ny), self.max_ramp))
+            return chosen[:k] + [Fade(float(z[0]), columns, float(z[2]))] + chosen[k + 1:]
+
+        def loss(z: FloatArray) -> float:
+            if z[1] <= 0 or z[2] <= 0:
+                return float("inf")
+            self.cases[k].reference = self.cases[k].straight()
+            self.density = None
+            bound = self.evaluate(trial(z), REFERENCE_UPDATES)
+            return float("inf") if bound is None else -bound.value
+
+        f = chosen[k]
+        start = np.array([f.kappa, f.ramp / ny, f.alpha])
+        simplex = start + np.vstack([np.zeros(3), np.diag([0.1 * f.kappa, 0.15, 0.12])])
+        found = minimize(loss, start, method="Nelder-Mead",
+                         options={"maxfev": POLISH_EVALUATIONS, "initial_simplex": simplex})
+        return max((best, chosen), (-float(found.fun), trial(found.x)), key=lambda t: t[0])
 
 
 def problem_in_frame(problem: Problem, side: str) -> Problem:
