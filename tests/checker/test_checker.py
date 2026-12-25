@@ -19,8 +19,8 @@ import gdt
 import gdt_check
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
-from setups import (bracket, cantilever, clamped_shear_panel, rolling_beam,  # noqa: E402
-                    tension_bar)
+from setups import (bracket, cantilever, clamped_panel_on, clamped_shear_panel,  # noqa: E402
+                    rolling_beam, tension_bar)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -177,7 +177,8 @@ def test_report_says_when_material_values_were_not_verified(
 def shape_certificates() -> dict[str, dict[str, Any]]:
     return {name: json.loads(json.dumps(gdt.optimize(setup).certificate)) for name, setup in {
         "rollers": rolling_beam(nx=36, ny=12), "clamped": clamped_shear_panel(nx=40, ny=20),
-        "oblique load": oblique_beam(36, 12)}.items()}
+        "oblique load": oblique_beam(36, 12), "clamped top": clamped_panel_on("top"),
+        "clamped right": clamped_panel_on("right")}.items()}
 
 
 def oblique_beam(nx: int, ny: int) -> dict[str, Any]:
@@ -189,7 +190,8 @@ def oblique_beam(nx: int, ny: int) -> dict[str, Any]:
     return s
 
 
-@pytest.mark.parametrize("name", ["rollers", "clamped", "oblique load"])
+@pytest.mark.parametrize("name", ["rollers", "clamped", "oblique load", "clamped top",
+                                  "clamped right"])
 def test_shape_proofs_pass(shape_certificates: dict[str, dict[str, Any]], name: str) -> None:
     cert = shape_certificates[name]
     assert cert["shape_bounds"]["status"] == "certified", cert["shape_bounds"]
@@ -208,10 +210,11 @@ def test_oblique_case_uses_a_nonzero_determinant_integral(
 def edit_field(field: str, change: Callable[[np.ndarray], None]
                ) -> Callable[[dict[str, Any]], None]:
     def apply(c: dict[str, Any]) -> None:
-        case = c["shape_bounds"]["load_cases"][0]
-        x = np.frombuffer(zlib.decompress(base64.b64decode(case[field])), dtype="<f8").copy()
+        proof = c["shape_bounds"]
+        holder, key = (proof["airy"], 0) if field == "airy" else (proof["load_cases"][0], field)
+        x = np.frombuffer(zlib.decompress(base64.b64decode(holder[key])), dtype="<f8").copy()
         change(x)
-        case[field] = base64.b64encode(zlib.compress(x.tobytes())).decode()
+        holder[key] = base64.b64encode(zlib.compress(x.tobytes())).decode()
     return apply
 
 
@@ -240,6 +243,29 @@ def test_tampered_shape_proof_fails(shape_certificates: dict[str, dict[str, Any]
                                     tamper: str) -> None:
     cert = copy.deepcopy(shape_certificates["rollers"])
     SHAPE_TAMPERING[tamper](cert)
+    report = gdt_check.check(cert)
+    assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
+        report.summary()
+
+
+FADED_TAMPERING = {
+    "lower bound raised": scale(["shape_bounds", "lower_bound_Nmm"], 1.01),
+    "translation too strong": lambda c: c["shape_bounds"]["load_cases"][0].__setitem__(
+        "kappa", 0.7),
+    "ramp shortened": lambda c: c["shape_bounds"]["load_cases"][0].__setitem__(
+        "ramp_columns", 1),
+    "wrong side": lambda c: c["shape_bounds"].__setitem__("supported_side", "bottom"),
+    "reference moved": edit_field("reference", move_supports),
+    "supports moved": edit_field("displacement", move_supports),
+}
+
+
+@pytest.mark.parametrize("tamper", sorted(FADED_TAMPERING))
+def test_tampered_faded_proof_fails(shape_certificates: dict[str, dict[str, Any]],
+                                    tamper: str) -> None:
+    cert = copy.deepcopy(shape_certificates["clamped right"])
+    assert cert["shape_bounds"]["method"] == "faded translation"
+    FADED_TAMPERING[tamper](cert)
     report = gdt_check.check(cert)
     assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
         report.summary()

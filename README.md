@@ -30,7 +30,7 @@ gdt-check runs/beam/certificate.json --materials data/materials.json
 
 `gdt-check` reads only the certificate (plus, optionally, the material library to verify the material values). It shares no code with the engine, and it exits with code 0 only if every claim is confirmed.
 
-The certificate makes two claims. The main one holds against **every shape** in the envelope. It needs edge loads instead of point loads, and supports that have a length on the envelope's boundary; it is tightest with one roller in x and one in y (see `examples/beam.json`: gap below 5 %). The weaker one compares the design only with on/off patterns of its mesh and works for every setup (`examples/bracket.json`).
+The certificate makes two claims. The main one holds against **every shape** in the envelope. It needs edge loads instead of point loads, and supports that have a length on the envelope's boundary; it is tightest with one roller in x and one in y, or with all supports on one side (see `examples/beam.json`: gap below 5 %). The weaker one compares the design only with on/off patterns of its mesh and works for every setup (`examples/bracket.json`).
 
 ## Setup file
 

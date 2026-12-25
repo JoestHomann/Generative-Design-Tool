@@ -31,7 +31,7 @@ that vanishes on the supports and any lambda >= 0,
                - integral over the preserved area of w(u),
 
 w being the strain energy density (doubled) of solid material. With clamped supports B is not
-known and nu' = nu is used. The best nu' is found by search; every value gives a valid bound.
+known; faded_bound.py covers them if all supports lie on one side, otherwise nu' = nu is used. The best nu' is found by search; every value gives a valid bound.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 from scipy.optimize import minimize_scalar
 
-from . import fem, linsolve, topology
+from . import faded_bound, fem, linsolve, topology
 from .setup import Problem
 
 FloatArray = NDArray[np.float64]
@@ -52,6 +52,7 @@ BoolArray = NDArray[np.bool_]
 
 SAMPLES = 3            # sample points per element direction for the energy integral
 SEARCH_ELEMENTS = 5000  # nu' is searched on a coarsened mesh of about this size
+FADED_SEARCH_ELEMENTS = 1500
 NU_LIMIT = 0.95
 RELAXED_ITERATIONS = 60
 RELAXED_TOL = 1e-3
@@ -553,11 +554,55 @@ def lower_bound(problem: Problem, cases: list[list[_Edge]], nus: list[float]) ->
     return LowerBound(value, nus, level, displacements, determinants)
 
 
-def _coarsened(problem: Problem) -> Problem:
+def _faded_relaxation(problem: Problem) -> faded_bound.Relaxation | None:
+    """The faded relaxation of a problem already in its frame, or None if loads on the sides
+    next to the supports leave no room for the ramp."""
+    cases = boundary(problem)
+    loaded = [min(e.a[0], e.b[0]) for edges in cases for e in edges
+              if e.force.any() and e.tangent[0] != 0]
+    max_ramp = min([problem.nx, *loaded])
+    if max_ramp < 2 or any(e.fix and e.a[0] != 0 for e in cases[0]) or any(
+            e.force.any() and e.a[0] == e.b[0] == 0 for edges in cases for e in edges):
+        return None
+    totals, swept = [], []
+    for edges in cases:
+        start = next(k for k, e in enumerate(edges) if e.a == (0, 0))
+        g, area = np.zeros(2), 0.0
+        for e in edges[start:] + edges[:start]:
+            if e.fix or not e.force.any():
+                continue
+            for x, w in zip(_G, _W):
+                p, t = g + _cumulative(e, x), _traction(e, x)
+                area += w * float(p[0] * t[1] - p[1] * t[0])
+            g = g + e.force
+        totals.append(g)
+        swept.append(area)
+    return faded_bound.Relaxation(problem, totals, swept,
+                                  lambda k, u: external_work(problem, cases[k], u), max_ramp)
+
+
+def best_faded_bound(problem: Problem, cases: list[list[_Edge]]) -> faded_bound.FadedBound | None:
+    """The bound for supports that all lie on one side of the envelope (see faded_bound.py)."""
+    side = faded_bound.supported_side(problem, [(e.a, e.b) for e in cases[0] if e.fix])
+    if side is None:
+        return None
+    unit = replace(faded_bound.problem_in_frame(problem, side), thickness=1.0)
+    fine = _faded_relaxation(unit)
+    coarse_problem = _coarsened(unit, FADED_SEARCH_ELEMENTS)
+    coarse = _faded_relaxation(coarse_problem)
+    if fine is None or coarse is None:
+        return None
+    factor = unit.nx // coarse_problem.nx
+    fades = [replace(f, ramp=min(f.ramp * factor, fine.max_ramp)) for f in coarse.search()]
+    bound = fine.evaluate(fades, faded_bound.REFERENCE_UPDATES)
+    return None if bound is None else replace(bound, side=side)
+
+
+def _coarsened(problem: Problem, limit: int = SEARCH_ELEMENTS) -> Problem:
     """The same problem on a mesh with doubled element size, as often as the regions, loads
     and supports allow, for the search over nu'."""
     from . import setup as setup_module
-    while problem.n_elements > SEARCH_ELEMENTS and problem.nx % 2 == problem.ny % 2 == 0:
+    while problem.n_elements > limit and problem.nx % 2 == problem.ny % 2 == 0:
         blocks = [m.reshape(problem.ny // 2, 2, problem.nx // 2, 2)
                   for m in (problem.preserved, problem.keep_out)]
         if any(np.any(b.any(axis=(1, 3)) != b.all(axis=(1, 3))) for b in blocks):

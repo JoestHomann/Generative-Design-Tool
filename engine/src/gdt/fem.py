@@ -75,6 +75,7 @@ class _Pattern:
     slot: NDArray[np.int64]  # position in the CSR data of each kept element-matrix entry
     element: NDArray[np.int64]
     unit_value: FloatArray
+    kept: NDArray[np.bool_]  # which element-matrix entries couple two free dofs
     indices: NDArray[np.int32]
     indptr: NDArray[np.int32]
     solver: linsolve.SpdSolver
@@ -110,7 +111,7 @@ class Model:
         keys, slot = np.unique(lo[keep] * free.size + hi[keep], return_inverse=True)
         self._pattern = _Pattern(
             nonempty.copy(), free, slot, np.repeat(elements, i.size)[keep],
-            np.tile(self.ke[i, j], elements.size)[keep],
+            np.tile(self.ke[i, j], elements.size)[keep], keep,
             (keys % max(free.size, 1)).astype(np.int32),
             np.searchsorted(keys // max(free.size, 1), np.arange(free.size + 1)).astype(np.int32),
             linsolve.SpdSolver())
@@ -132,6 +133,22 @@ class Model:
             u[p.free] = x[:, k]
             out.append(u)
         return Solution(out, worst)
+
+    def solve_columns(self, column_stiffness: FloatArray, density: FloatArray,
+                      rhs: FloatArray) -> FloatArray:
+        """Solve with a different element matrix per element column, scaled by a density of
+        shape (ny, nx), for one full-length right-hand side."""
+        flat = density.ravel()
+        p = self._structure(flat > 0)
+        i, j = np.triu_indices(8)
+        entry = np.broadcast_to(column_stiffness[None, :, i, j],
+                                (*density.shape, i.size)).reshape(flat.size, i.size)
+        values = (entry[flat > 0] * flat[flat > 0, None]).ravel()[p.kept]
+        data = np.bincount(p.slot, weights=values, minlength=p.indices.size)
+        upper = sp.csr_matrix((data, p.indices, p.indptr), shape=(p.free.size, p.free.size))
+        u = np.zeros(self.problem.n_dofs)
+        u[p.free] = p.solver.solve(upper, rhs[p.free][:, None]).ravel()
+        return u
 
     def compliance(self, sol: Solution) -> float:
         return float(sum(w * f @ u for w, f, u in zip(self.weights, self.forces,

@@ -1,0 +1,10 @@
+Prototypes behind the research log (`docs/research/log.md`). Quick experiments, not tested or
+type-checked. Run them from the repository root with `PYTHONPATH=research:engine/src`.
+
+| File | Purpose |
+| --- | --- |
+| `exp4.py`, `exp5.py` | Fast SIMP with different continuation schedules |
+| `exp3h.py`, `c3h.py` | Best micro-structured part; `c3h.py` avoids checkerboards and is the one to trust |
+| `dehom.py` | Starting designs from the micro-structured optimum |
+| `clamp.py`, `c5.py` | Faded translation for clamped supports and search over its profile |
+| `pic.py` | Pictures of designs |

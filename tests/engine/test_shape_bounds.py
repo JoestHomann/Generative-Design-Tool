@@ -6,7 +6,8 @@ from __future__ import annotations
 import pytest
 
 import gdt
-from setups import (cantilever, clamped_shear_panel, rolling_beam, tension_bar)
+from setups import (cantilever, clamped_panel_on, clamped_shear_panel, rolling_beam,
+                    tension_bar)
 
 E_7075 = 10.3e3 * 6.894757
 
@@ -78,3 +79,24 @@ def test_point_loads_are_reported_as_not_covered() -> None:
     b = shape_bounds(cantilever(nx=20, ny=10))
     assert b["status"] == "not applicable"
     assert "point" in b["reason"]
+
+
+@pytest.mark.parametrize("side", ["left", "right", "bottom", "top"])
+def test_clamped_supports_on_one_side_get_a_translated_bound(side: str) -> None:
+    setup = clamped_panel_on(side)
+    b = shape_bounds(setup)
+    assert b["status"] == "certified", b
+    assert b["method"] == "faded translation"
+    assert b["lower_bound_Nmm"] > 1.02 * b["plain_lower_bound_Nmm"]
+
+
+def test_translated_bound_for_clamped_supports_does_not_depend_on_orientation() -> None:
+    values = [shape_bounds(clamped_panel_on(side))["lower_bound_Nmm"]
+              for side in ("left", "right", "bottom", "top")]
+    assert max(values) == pytest.approx(min(values), rel=2e-3)
+
+
+def test_clamped_solid_part_keeps_the_bounds_in_order() -> None:
+    setup = clamped_panel_on("left", budget=1.0)
+    b = shape_bounds(setup)
+    assert b["plain_lower_bound_Nmm"] <= b["lower_bound_Nmm"] < b["upper_bound_Nmm"]

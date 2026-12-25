@@ -221,6 +221,165 @@ def _density(u: FArr, nx: int, ny: int, p: float, grid: FArr) -> FArr:
     return out
 
 
+def _to_frame(setup: dict[str, Any], masks: list[BArr], side: str
+              ) -> tuple[dict[str, Any], list[BArr]]:
+    """Setup and element masks (ny, nx) reflected or transposed so that ``side`` is left.
+
+    Works on corner points: each point goes to (depth from the supported side, position along
+    it), and each force vector is transformed the same way."""
+    w, h = setup["envelope"]["width_mm"], setup["envelope"]["height_mm"]
+    def to(x: float, y: float) -> tuple[float, float]:
+        return {"left": (x, y), "right": (w - x, y), "bottom": (y, x), "top": (h - y, x)}[side]
+
+    def vector(x: float, y: float) -> tuple[float, float]:
+        return {"left": (x, y), "right": (-x, y), "bottom": (y, x), "top": (-y, x)}[side]
+
+    swap = side in ("bottom", "top")
+
+    def support(s: dict[str, Any]) -> dict[str, Any]:
+        a = to(s["x_mm"], s["y_mm"])
+        b = to(s["x_mm"] + s["width_mm"], s["y_mm"] + s["height_mm"])
+        return {"x_mm": min(a[0], b[0]), "y_mm": min(a[1], b[1]), "width_mm": abs(a[0] - b[0]),
+                "height_mm": abs(a[1] - b[1]),
+                "fix": "".join({"x": "y", "y": "x"}[c] if swap else c for c in s["fix"])}
+
+    depth, along = (h, w) if swap else (w, h)
+
+    def load(ld: dict[str, Any]) -> dict[str, Any]:
+        if ld["type"] != "edge":
+            raise ProofError("point loads are not covered")
+        t0, t1 = ld["from_mm"], ld["to_mm"]
+        first, last = {"bottom": ((t0, 0.0), (t1, 0.0)), "top": ((t0, h), (t1, h)),
+                       "left": ((0.0, t0), (0.0, t1)), "right": ((w, t0), (w, t1))}[ld["edge"]]
+        a, b = to(*first), to(*last)
+        fx, fy = vector(ld["fx_N"], ld["fy_N"])
+        if a[1] == b[1]:
+            edge, lo, hi = ("bottom" if a[1] == 0 else "top"), a[0], b[0]
+        else:
+            edge, lo, hi = ("left" if a[0] == 0 else "right"), a[1], b[1]
+        return {"type": "edge", "edge": edge, "from_mm": min(lo, hi), "to_mm": max(lo, hi),
+                "fx_N": fx, "fy_N": fy}
+
+    out = {**setup, "supports": [support(s) for s in setup["supports"]],
+           "envelope": {**setup["envelope"], "width_mm": depth, "height_mm": along},
+           "load_cases": [{**c, "loads": [load(ld) for ld in c["loads"]]}
+                          for c in setup["load_cases"]]}
+    turned = [{"left": m, "right": m[:, ::-1], "bottom": m.T, "top": m[::-1].T}[side]
+              for m in masks]
+    return out, turned
+
+
+def _swept(loads: dict[Edge, tuple[FArr, bool, bool]], nx: int, ny: int
+           ) -> tuple[FArr, float]:
+    """Total load and the integral of G x dG along bottom, right and top (counter-clockwise),
+    G being the load accumulated since the lower left corner."""
+    path = ([(((i, 0), (i + 1, 0)), 0, 1) for i in range(nx)]
+            + [(((nx, j), (nx, j + 1)), 1, 1) for j in range(ny)]
+            + [(((i, ny), (i + 1, ny)), 0, -1) for i in range(nx - 1, -1, -1)])
+    t, w = np.polynomial.legendre.leggauss(6)
+    t, w = (t + 1) / 2, w / 2
+    g, area = np.zeros(2), 0.0
+    for edge, axis, direction in path:
+        if edge not in loads:
+            continue
+        for x, wx in zip(t, w):
+            # accumulated load at x: integrate the density from the start of the edge
+            inner = x * t if direction > 0 else 1 - x * t
+            before = g + x * (w @ _load_at(loads[edge], axis, inner))
+            here = _load_at(loads[edge], axis, np.array([x if direction > 0 else 1 - x]))[0]
+            area += wx * float(before[0] * here[1] - before[1] * here[0])
+        g = g + w @ _load_at(loads[edge], axis, t)
+    return g, area
+
+
+def _faded_lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, keep_out: BArr,
+                 nu: float) -> tuple[float, float]:
+    """Lower bound times E t for supports on one side, and the largest support motion.
+
+    For every column with translation k(x) and slope k', any shape satisfies
+
+        compliance * E t >= K + sum over columns of [ swept area of q * k' - M(b) ]
+                            + 2 work(u) - (volume term of w),
+
+    with w = sup over s of 2 s : (strain(u) - e) - R(s). See ADR 0002 for the derivation."""
+    side = proof["supported_side"]
+    if side not in ("left", "right", "bottom", "top"):
+        raise ProofError("unknown supported side")
+    setup, (preserved, keep_out) = _to_frame(setup, [preserved, keep_out], side)
+    ny, nx = preserved.shape
+    h = float(setup["envelope"]["width_mm"]) / nx
+    held = _supports(setup, nx, ny, h)
+    if any(a[0] != 0 or b[0] != 0 for a, b in held):
+        raise ProofError("not all supports lie on the stated side")
+    grid = np.linspace(0.0, 1.0, POINTS)
+    tw = np.full(POINTS, 1.0 / (POINTS - 1))
+    tw[[0, -1]] /= 2
+    trapezoid = np.outer(tw, tw)
+    density = np.zeros((ny, nx, POINTS, POINTS))
+    gauss, gw = np.polynomial.legendre.leggauss(5)
+    gauss, gw = (gauss + 1) / 2, gw / 2
+    total = motion = 0.0
+    for claim, case in zip(proof["load_cases"], setup["load_cases"]):
+        weight, kappa = float(case["weight"]), float(claim["kappa"])
+        alpha, ramp = float(claim["alpha"]), int(claim["ramp_columns"])
+        loads = _loads(case, nx, ny, h)
+        if any(a[0] == b[0] == 0 for a, b in loads):
+            raise ProofError("a load acts on the supported side")
+        if kappa != 0 and any(a[1] == b[1] and a[0] < ramp for a, b in loads):
+            raise ProofError("a load acts beside the ramp")
+        if not (1 <= ramp <= nx and alpha > 0 and -1 < nu < 1):
+            raise ProofError("invalid translation")
+        force, swept = _swept(loads, nx, ny)
+        q = _decode(claim["reference"], 2 * (ny + 1) * ramp).reshape(ny + 1, ramp, 2)
+        end = np.array([-force[1], force[0]])
+        if np.abs(q[0]).max() > 1e-9 * np.abs(end).max() \
+                or np.abs(q[-1] - end).max() > 1e-9 * np.abs(end).max():
+            raise ProofError("the reference field has wrong end values")
+        slope = np.zeros(nx)
+        slope[:ramp] = kappa / ramp
+        strength = np.abs(slope) * ny / np.pi
+        full = np.zeros((ny + 1, nx, 2))
+        full[:, :ramp] = q
+        dq = np.diff(full, axis=0)
+        total += weight * (kappa * swept + float(np.sum(
+            slope * (full[:-1, :, 0] * dq[:, :, 1] - full[:-1, :, 1] * dq[:, :, 0])
+            - strength * (alpha * dq[:, :, 1] ** 2 + dq[:, :, 0] ** 2 / alpha))))
+        u = _decode(claim["displacement"], 2 * (nx + 1) * (ny + 1)).reshape(ny + 1, nx + 1, 2)
+        for (a, b), fix in held.items():
+            for k, c in enumerate("xy"):
+                if c in fix:
+                    motion = max(motion, abs(u[a[1], a[0], k]), abs(u[b[1], b[0], k]))
+        for (a, b), entry in loads.items():
+            axis = 0 if a[1] == b[1] else 1
+            moved = np.outer(1 - gauss, u[a[1], a[0]]) + np.outer(gauss, u[b[1], b[0]])
+            total += 2 * weight * float(np.sum(gw * np.sum(
+                _load_at(entry, axis, gauss) * moved, axis=1)))
+        ll, lr, ul, ur = u[:-1, :-1], u[:-1, 1:], u[1:, :-1], u[1:, 1:]
+        for ix, x in enumerate(grid):
+            v = nu + kappa * np.minimum((np.arange(nx) + x) / ramp, 1.0)
+            axial, shear = 1 - strength * alpha, 2 * (1 + v) - strength / alpha
+            if np.any(axial <= 0) or np.any(axial - v**2 <= 0) or np.any(shear <= 0):
+                raise ProofError("the translated energy is not convex")
+            for iy, y in enumerate(grid):
+                dx = (lr - ll) * (1 - y) + (ur - ul) * y
+                dy = (ul - ll) * (1 - x) + (ur - lr) * x
+                field = full[:-1] + y * dq
+                exx = dx[..., 0] + slope * field[..., 0] - strength * alpha * dq[..., 1]
+                gxy = dx[..., 1] + dy[..., 0] + slope * field[..., 1] + strength / alpha * dq[..., 0]
+                eyy = dy[..., 1]
+                density[:, :, ix, iy] += weight * (
+                    (exx**2 + 2 * v * exx * eyy + axial * eyy**2) / (axial - v**2)
+                    + gxy**2 / shear)
+    level = float(proof["level"])
+    if level < 0:
+        raise ProofError("negative volume multiplier")
+    room = float(setup["material_budget"]) * nx * ny - float(preserved.sum())
+    free = ~preserved & ~keep_out
+    total -= (level * room + float(np.sum(np.maximum(density[free] - level, 0.0) * trapezoid))
+              + float(np.sum(density[preserved] * trapezoid)))
+    return total, motion
+
+
 def recompute(cert: dict[str, Any], solid: BArr, preserved: BArr, keep_out: BArr, nx: int,
               ny: int, h: float) -> dict[str, Any]:
     """Everything the shape-independent proof claims, recomputed from its fields."""
@@ -241,19 +400,27 @@ def recompute(cert: dict[str, Any], solid: BArr, preserved: BArr, keep_out: BArr
     tw[[0, -1]] /= 2
     trapezoid = np.outer(tw, tw)
 
+    if proof["method"] not in ("translation", "faded translation"):
+        raise ProofError("unknown proof method")
+    faded = proof["method"] == "faded translation"
+    if len(proof["airy"]) != len(setup["load_cases"]):
+        raise ProofError("load cases of the proof and the setup differ")
     upper = work = shift = 0.0
     density = np.zeros((*shape, POINTS, POINTS))
     violation = support_motion = 0.0
-    for claim, case in zip(proof["load_cases"], setup["load_cases"]):
-        weight, p = float(case["weight"]), float(claim["proof_poissons_ratio"])
-        if not -1 < p < 1:
-            raise ProofError("Poisson's ratio of the proof is outside (-1, 1)")
+    for claim, case, airy in zip(proof["load_cases"], setup["load_cases"], proof["airy"]):
+        weight = float(case["weight"])
         loads = _loads(case, nx, ny, h)
-        field = _Field(_decode(claim["airy"], 4 * (nx + 1) * (ny + 1)), nx, ny)
+        field = _Field(_decode(airy, 4 * (nx + 1) * (ny + 1)), nx, ny)
         violation = max(violation, _check_equilibrium(field, solid, held, loads, nx, ny))
         sxx, syy, sxy = field.stress(gauss, gauss)
         energy = sxx**2 + syy**2 - 2 * nu * sxx * syy + 2 * (1 + nu) * sxy**2
         upper += weight * float(np.sum(energy[solid] * area))
+        if faded:
+            continue
+        p = float(claim["proof_poissons_ratio"])
+        if not -1 < p < 1:
+            raise ProofError("Poisson's ratio of the proof is outside (-1, 1)")
         if p != nu:
             if not determinate:
                 raise ProofError("a changed Poisson's ratio needs statically determinate rollers")
@@ -272,6 +439,10 @@ def recompute(cert: dict[str, Any], solid: BArr, preserved: BArr, keep_out: BArr
                                                       axis=1)))
         density += weight * _density(u, nx, ny, p, grid)
 
+    if faded:
+        lower, support_motion = _faded_lower(proof, setup, preserved, keep_out, nu)
+        return {"upper": upper / scale, "lower": lower / scale, "violation": violation,
+                "support_motion": support_motion, "determinate": determinate}
     level = float(proof["level"])
     if level < 0:
         raise ProofError("negative volume multiplier")

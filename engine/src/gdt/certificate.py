@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._version import __version__ as _version
-from . import bounds, fem, linsolve, shape_bounds, topology
+from . import bounds, faded_bound, fem, linsolve, shape_bounds, topology
 from .binarize import Binary
 from .optimizer import OptimizerResult
 from .setup import Problem
@@ -139,6 +139,23 @@ def encode_compressed(x: NDArray[np.float64]) -> str:
     return base64.b64encode(zlib.compress(x.astype("<f8").tobytes(), 6)).decode("ascii")
 
 
+def _plain_fields(problem: Problem, low: shape_bounds.LowerBound) -> dict[str, Any]:
+    return {"method": "translation", "level": low.level, "load_cases": [
+        {"name": lc.name, "proof_poissons_ratio": low.nu[k],
+         "determinant_integral_N2": low.determinants[k],
+         "displacement": encode_compressed(low.displacements[k])}
+        for k, lc in enumerate(problem.load_cases)]}
+
+
+def _faded_fields(bound: faded_bound.FadedBound) -> dict[str, Any]:
+    return {"method": "faded translation", "level": bound.level, "supported_side": bound.side,
+            "frame": "mirrored or transposed so that the supported side is on the left",
+            "load_cases": [
+                {"kappa": f.kappa, "ramp_columns": f.ramp, "alpha": f.alpha,
+                 "displacement": encode_compressed(u), "reference": encode_compressed(q)}
+                for f, u, q in zip(bound.fades, bound.displacements, bound.references)]}
+
+
 def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]:
     """The mesh-independent proof (see shape_bounds.py) with the fields that establish it."""
     if topology.corner_contacts(design, problem.nx, problem.ny).any():
@@ -157,6 +174,11 @@ def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]
     ub = sum(lc.weight * e for lc, e in zip(problem.load_cases, energies)) / scale
     low, plain = shape_bounds.best_lower_bound(problem, cases)
     lb = low.scaled_value / scale
+    faded = shape_bounds.best_faded_bound(problem, cases)
+    if faded is not None and faded.value / scale <= lb:
+        faded = None
+    if faded is not None:
+        lb = faded.value / scale
     if not (np.isfinite(lb) and np.isfinite(ub) and lb > 0):
         return {"status": "no bound established", "reason": "no positive lower bound found"}
     ub_adj, lb_adj = ub * (1 + SHAPE_MARGIN), lb * (1 - SHAPE_MARGIN)
@@ -168,14 +190,9 @@ def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]
         "relative_margin": SHAPE_MARGIN, "gap": gap, "gap_percent": 100 * gap,
         "target": {"gap_max": TARGET_GAP, "met": bool(gap <= TARGET_GAP),
                    "stretch_gap_max": STRETCH_GAP, "stretch_met": bool(gap <= STRETCH_GAP)},
-        "level": low.level,
         "encoding": "float64 little-endian, zlib, base64",
-        "load_cases": [{
-            "name": lc.name, "proof_poissons_ratio": low.nu[k],
-            "determinant_integral_N2": low.determinants[k],
-            "airy": encode_compressed(airy[k]),
-            "displacement": encode_compressed(low.displacements[k]),
-        } for k, lc in enumerate(problem.load_cases)],
+        **(_plain_fields(problem, low) if faded is None else _faded_fields(faded)),
+        "airy": [encode_compressed(phi) for phi in airy],
         "statement": (f"No shape of any kind inside the envelope that respects the preserved and "
                       f"keep-out regions and uses at most {100 * problem.budget:g} % of the "
                       f"envelope has a compliance below {lb_adj:.6g} N mm. This design's exact "

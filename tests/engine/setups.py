@@ -161,3 +161,23 @@ def clamped_shear_panel(nx: int = 40, ny: int = 20, budget: float = 0.5) -> Setu
             {"type": "edge", "edge": "right", "from_mm": 12.0, "to_mm": 28.0,
              "fx_N": 1500.0, "fy_N": 0.0}]}]
     return s
+
+
+def clamped_panel_on(side: str, budget: float = 0.4) -> Setup:
+    """The same panel clamped on one side and sheared on the opposite one, in all four
+    orientations (40 x 20 elements, or 20 x 40 when standing)."""
+    long, short = 80.0, 40.0
+    lying = side in ("left", "right")
+    width, height = (long, short) if lying else (short, long)
+    s = cantilever(nx=int(width / 2), ny=int(height / 2), width=width, height=height,
+                   budget=budget)
+    s["min_member_size_mm"] = 4.0
+    s["supports"] = [{"x_mm": width if side == "right" else 0.0,
+                      "y_mm": height if side == "top" else 0.0,
+                      "width_mm": 0.0 if lying else width, "height_mm": height if lying else 0.0,
+                      "fix": "xy"}]
+    opposite = {"left": "right", "right": "left", "bottom": "top", "top": "bottom"}[side]
+    s["load_cases"] = [{"name": "shear", "weight": 1.0, "loads": [
+        {"type": "edge", "edge": opposite, "from_mm": 12.0, "to_mm": 28.0,
+         "fx_N": 0.0 if lying else 1000.0, "fy_N": -1000.0 if lying else 0.0}]}]
+    return s

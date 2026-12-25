@@ -41,12 +41,12 @@ Half of a three-point-bending beam, aspect ratio 3:1:
 | 50 % | 960 × 320 (experiment, not reproducible with the engine yet) | – | 5.3 % |
 | 30 % | 480 × 160 (experiment) | – | 14.6 % |
 
-In the 50 % case the lower bound is within 1 % of the best micro-structured part, so what remains is almost entirely the design, not the bound.
+The best micro-structured part, computed without checkerboards, lies about 1 % (70 % material), 1.5 % (50 %) and 2.5 % (30 %) above the lower bound. The larger share of each remaining gap is therefore the design, not the bound. (An earlier version said "within 1 %" for 50 %; that reference value was too low because of checkerboards.)
 
 ## Consequences
 
 - Loads need a length (edge loads) and supports must be segments of the envelope's boundary. A point load deflects a real part infinitely, so no exact compliance exists. Other setups keep only the mesh claim, and the certificate says why.
 - Tangential edge loads ramp to zero across their first and last element, because shear stress must vanish at a free corner.
-- Clamped supports, or more than two rollers, leave B unknown. The proof still works there with ν' = ν, but the bound is weaker.
+- Clamped supports, or more than two rollers, leave B unknown. If all supports lie on one side of the envelope, ADR 0002 applies. Otherwise the proof uses ν' = ν and the bound is weaker.
 - Small gaps need fine meshes and many thin members. With little material the last few percent are expensive.
 - The proof is two-dimensional. In 3D there is no equally simple invariance.
