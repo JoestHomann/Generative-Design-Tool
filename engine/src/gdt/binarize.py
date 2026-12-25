@@ -45,7 +45,7 @@ def binarize(problem: Problem, model: fem.Model, density: NDArray[np.float64]) -
                     best = b
                 continue
             c = _compliance_if_solvable(problem, model, b.design)
-            if c < best_c:
+            if c < best_c or best is None:
                 best, best_c = b, c
                 best.compliance = c
     assert best is not None

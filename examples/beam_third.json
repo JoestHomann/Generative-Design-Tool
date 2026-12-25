@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "envelope": {
+    "width_mm": 960.0,
+    "height_mm": 320.0,
+    "thickness_mm": 4.0
+  },
+  "mesh": {
+    "nx": 960,
+    "ny": 320
+  },
+  "material": {
+    "id": "al-7075-t6"
+  },
+  "material_budget": 0.3,
+  "min_member_size_mm": 2.0,
+  "supports": [
+    {
+      "x_mm": 0.0,
+      "y_mm": 0.0,
+      "width_mm": 0.0,
+      "height_mm": 320.0,
+      "fix": "x"
+    },
+    {
+      "x_mm": 928.0,
+      "y_mm": 0.0,
+      "width_mm": 32.0,
+      "height_mm": 0.0,
+      "fix": "y"
+    }
+  ],
+  "load_cases": [
+    {
+      "name": "bending",
+      "weight": 1.0,
+      "loads": [
+        {
+          "type": "edge",
+          "edge": "top",
+          "from_mm": 0.0,
+          "to_mm": 32.0,
+          "fx_N": 0.0,
+          "fy_N": -2000.0
+        }
+      ]
+    }
+  ]
+}

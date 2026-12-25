@@ -14,4 +14,6 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `ordering.py` | Fill-in of two matrix orderings |
 | `two_ended_fade.py`, `two_ended_search.py` | Translation between supports, and its best parameters |
 | `section_force_box.py`, `section_force_split.py` | Case split over the unknown section force |
+| `gap_shares.py` | Shares of the gap for three kinds of supports |
+| `many_starts.py`, `laminate_starts.py` | Many uniform starts, and starts from the micro-structured part |
 | `pic.py` | Pictures of designs |

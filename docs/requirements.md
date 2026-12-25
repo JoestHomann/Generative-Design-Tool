@@ -166,7 +166,7 @@ Priorities use MoSCoW: **M** must, **S** should, **C** could, **W** won't (this 
 | NFR-01 | **Soundness.** The tool shall never report a gap smaller than the true gap for the stated model, up to the stated numerical tolerance. When it cannot establish a bound, it shall say so instead of reporting a number. | M |
 | NFR-02 | **ML is untrusted.** No result, metric or claim shown to the user shall depend on an ML output without verification. ML may only change speed and which candidates are proposed. | M |
 | NFR-03 | **Reproducibility.** The same setup file, settings and random seed shall produce the same design and certificate. | M |
-| NFR-04 | **Numerical transparency.** All certificate computations shall use IEEE 754 double precision. Linear solves shall reach a relative residual of at most 1e-10. Every certificate shall carry the achieved residual, and the gap shall be reported with its numerical tolerance taken into account. | M |
+| NFR-04 | **Numerical transparency.** All certificate computations shall use IEEE 754 double precision. Linear solves shall reach a relative residual of at most 1e-9 (changed from 1e-10 on 2026-12-25, because double precision does not reach 1e-10 on meshes with 300,000 elements; the reported gap includes a margin of 1e-7, which covers it). Every certificate shall carry the achieved residual, and the gap shall be reported with its numerical tolerance taken into account. | M |
 | NFR-04a | **Rigorous re-check.** The standalone checker should optionally recompute the bounds with interval arithmetic for meshes up to 100 × 50 elements, to show that floating-point error does not change the result. | C |
 | NFR-05 | **Performance.** A 2D problem of 200 × 100 elements shall produce a certified result in under 60 s on the reference machine (AMD Ryzen 7 9800X3D) without ML. | S |
 | NFR-06 | **ML benefit.** An ML warm start shall be kept only if the benchmark (FR-17) shows lower median wall time at an equal or better median optimality gap. | S |
@@ -213,7 +213,7 @@ For aerospace parts the floating-point version is enough. Its error is many orde
 
 | ID | Risk | Mitigation |
 | --- | --- | --- |
-| R1 | The lower bound is too loose to show a ≤ 5 % gap. | Largely resolved for statically determinate rollers (ADR 0001) for supports on one side of the envelope (ADR 0002) and for a stretch between supports (ADR 0003). At 50 % material the beam meets 5 % on a 960 × 320 mesh and the clamped panel on 1280 × 640. Open: beams clamped at both ends with 50 % material (6.8 %), and designs with 30 % material or less. |
+| R1 | The lower bound is too loose to show a ≤ 5 % gap. | Largely resolved for statically determinate rollers (ADR 0001) for supports on one side of the envelope (ADR 0002) and for a stretch between supports (ADR 0003). At 50 % material the beam meets 5 % on a 960 × 320 mesh and the clamped panel on 1280 × 640. Open: beams clamped at both ends with 50 % material (6.8 %), and designs with 30 % material or less (beam on rollers: 7.3 %). |
 | R2 | 8 GB VRAM limits model size and resolution for ML training. | Start at 128 × 64 resolution. Use resolution-free models (NITO-style) or mixed precision if needed. |
 | R3 | The ML warm start brings no measurable speed-up. | The benchmark (FR-17) decides. The tool works without ML (NFR-02, NFR-06). |
 

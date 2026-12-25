@@ -7,11 +7,13 @@ Goal: a certified gap of at most 5 % against every shape, for all typical setups
 | Case | Material | Best certified gap | Target |
 | --- | --- | --- | --- |
 | Beam on rollers | 70 % | 3.5 % (480 × 160) | met |
-| Beam on rollers | 50 % | 4.9 % (960 × 320) | met |
-| Beam on rollers | 30 % | 12.4 % (480 × 160, experiment) | open |
+| Beam on rollers | 50 % | 4.6 % (960 × 320) | met |
+| Beam on rollers | 30 % | 7.3 % (960 × 320) | open |
 | Clamped panel | 70 % | 4.3 % (480 × 240) | met |
-| Clamped panel | 50 % | 4.7 % (1280 × 640) | met |
+| Clamped panel | 50 % | 4.6 % (1280 × 640) | met |
+| Clamped panel | 30 % | 10.0 % (960 × 480, experiment) | open |
 | Beam on two clamped feet | 50 % | 2.9 % (480 × 160) | met |
+| Beam on two clamped feet | 30 % | 2.3 % (480 × 160, experiment) | met, not yet certified |
 | Beam, clamped end and foot | 50 % | 4.2 % (960 × 320) | met |
 | Beam, both ends clamped | 70 % | 4.7 % (480 × 160) | met |
 | Beam, both ends clamped | 50 % | 6.8 % (960 × 320) | open |
@@ -80,8 +82,38 @@ Certified and checked with the final code of this cycle: `clamped_half.json` 4.7
 
 Certified and checked with the final code of this cycle: `bridge.json` 2.87 %, `beam.json` 3.46 %, `beam_half.json` 4.86 %, `clamped_half.json` 4.73 %.
 
+**22. Where does the gap at 30 % come from?** Mostly from the design. Gap on 480 × 160 (panel: 480 × 240), measured with four values for the same design:
+
+| Case | Finite elements | on a mesh twice as fine | Stress field, twice as fine | Stress field |
+| --- | --- | --- | --- | --- |
+| Beam on rollers | 9.0 % | 10.2 % | 11.6 % | 12.2 % |
+| Clamped panel | 11.5 % | 12.2 % | 12.9 % | 13.2 % |
+| Two clamped feet | 0.8 % | 1.3 % | 2.0 % | 2.3 % |
+
+**23. Do more starts on the coarse mesh help?** No. 14 combinations of schedule and member size gave 8.7 % to 10.3 % (finite elements). A finer mesh alone does not help much either: 8.2 % on 960 × 320, because the layout of the members stays the same.
+
+**24. Do starts from the best micro-structured part help?** Yes, clearly at 30 %. They give regular trusses with many members, close to Michell's solutions. Beam on rollers at 960 × 320: 7.7 % instead of 9.7 %, and 7.3 % with the lower bound from the same mesh. The best bar spacing differs from case to case (0.15 to 0.3 of the height), so three spacings and the uniform start compete, and the stiffest goes on. Now part of the engine (`laminate.py`), for one load case and up to 60 % material.
+
+This corrects entry 5, which saw no gain at 50 % on 480 × 160.
+
+| Example | Before | Now | Time before | Time now |
+| --- | --- | --- | --- | --- |
+| `beam_half.json` | 4.86 % | 4.62 % | 6 min | 10 min |
+| `clamped_half.json` | 4.73 % | 4.63 % | 19 min | 26 min |
+| `bridge.json` | 2.87 % | 2.88 % | 1.6 min | 4.4 min |
+| `beam_third.json` (30 %) | – | 7.27 % | – | 10 min |
+
+At 70 % the new starts gave the same design in three times the time, so they are off there.
+
+**25. Is the finite-element value a good guide for thin members?** No. On 480 × 160 the new design looks 2.0 points better in finite elements, but only 1.0 points better in the certified upper bound: members a few elements wide have stepped borders that the coarse elements treat as too stiff. On 960 × 320 the gain is real.
+
+**26. A crash on fine meshes.** With 30 % material on 960 × 320 the solver reached a relative residual of 1.006e-10 instead of 1e-10, and the engine crashed. One step of iterative refinement did not lower it; it is the limit of double precision for such meshes. The limit is now 1e-9 (NFR-04). The margin of the bounds (1e-7) covers this, and an inaccurate solve is reported instead of crashing.
+
 ## Open questions
 
+- Choose between starts by the certified upper bound instead of the finite-element value (entry 25)?
+- Starts for several load cases.
+- 30 % on finer meshes: leave out the empty elements to save memory. The stress field on a mesh twice as fine needs more than 8 GB at 960 × 320.
 - Beam with both ends clamped at 50 %: build in the case split of entry 20, or a finer mesh?
 - 30 % material: finer meshes, or a better bound? For the beam the bound alone leaves about 2.5 points.
 - Evaluating the upper bound on a refined mesh would gain up to 0.3 points (entry 6). Is that worth the larger certificate?

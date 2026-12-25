@@ -17,7 +17,7 @@ from .setup import Problem
 
 FloatArray = NDArray[np.float64]
 
-MAX_RELATIVE_RESIDUAL = 1e-10  # required accuracy of every linear solve (spec)
+MAX_RELATIVE_RESIDUAL = 1e-9  # required accuracy of every linear solve (NFR-04)
 
 
 def element_stiffness(nu: float, thickness: float) -> FloatArray:

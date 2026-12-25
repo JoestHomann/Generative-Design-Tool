@@ -1,7 +1,10 @@
 """Finds the design on a coarse mesh first and refines it mesh by mesh.
 
-A coarse mesh is cheap and settles where the members go. Each finer mesh starts from that
-design, sharpens it and adds thinner members where they help. This is faster than starting on
+A coarse mesh is cheap and settles where the members go. Several designs compete there: one
+from a uniform density and, for a single load case, some drawn from the best micro-structured
+part with different bar spacings (laminate.py). The promising ones are refined once, and the
+stiffest goes on. Each finer mesh starts from that design, sharpens it and adds thinner members
+where they help. This is faster than starting on
 the fine mesh and also gives stiffer designs. It only affects which design is found: the
 certificate is computed on the finest mesh and does not depend on how the design came about.
 """
@@ -14,7 +17,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import gaussian_filter
 
-from . import binarize, fem, optimizer, setup
+from . import binarize, fem, laminate, optimizer, setup
 from .binarize import Binary
 from .optimizer import OptimizerResult, Progress
 from .setup import Problem
@@ -22,6 +25,11 @@ from .setup import Problem
 BASE_ELEMENTS = 20_000             # the first mesh has at most this many elements if possible
 SECOND_SCHEDULE_ELEMENTS = 10_000  # up to this size the first mesh tries both schedules
 COARSE_MEMBER_ELEMENTS = 2.5       # member size on the coarser meshes, in their elements
+LAMINATE_BUDGET = 0.6              # with more material these starts bring nothing
+LAMINATE_ELEMENTS = 5_000          # mesh for the micro-structured part
+SPACINGS = (0.15, 0.22, 0.3)       # from bar to bar, relative to the shorter side
+SINGLE_SPACING = 0.22              # used alone if the first mesh is the last and not small
+PROMISING = 1.1                    # refine designs up to this much softer than the best one
 START_BLUR = 1.2                   # in elements of the finer mesh
 START_RANGE = (0.02, 0.98)         # the update rule cannot revive elements at exactly zero
 
@@ -45,29 +53,65 @@ def design(problem: Problem, model: fem.Model,
         if progress:
             progress(done + it, compliance, volume, change)
 
-    best = optimizer.run(base, base_model, shifted)
-    binary = binarize.binarize(base, base_model, best.density)
-    done = best.iterations
-    if base.n_elements <= SECOND_SCHEDULE_ELEMENTS and not best.interrupted:
-        other = optimizer.run(base, base_model, shifted, optimizer.STAGES_PENALTY_FIRST)
-        done += other.iterations
-        alternative = binarize.binarize(base, base_model, other.density)
-        if alternative.compliance < binary.compliance:
-            best, binary = other, alternative
-        best = replace(best, interrupted=other.interrupted)
-    if base is problem:
-        return replace(best, iterations=done), binary
+    small = base.n_elements <= SECOND_SCHEDULE_ELEMENTS
+
+    def attempt(level: Problem, level_model: fem.Model, start: NDArray[np.float64] | None,
+                stages: tuple[tuple[float, float], ...]) -> tuple[OptimizerResult, Binary]:
+        nonlocal done
+        result = optimizer.run(level, level_model, shifted, stages, start)
+        done += result.iterations
+        return result, binarize.binarize(level, level_model, result.density)
+
+    candidates = [attempt(base, base_model, None, optimizer.STAGES)]
+    starts: list[tuple[NDArray[np.float64] | None, tuple[tuple[float, float], ...]]] = []
+    if small:
+        starts.append((None, optimizer.STAGES_PENALTY_FIRST))
+    if not candidates[0][0].interrupted:
+        starts += [(_softened(d, base), optimizer.STAGES_REFINE)
+                   for d in _laminates(base, SPACINGS if small or len(levels) > 1
+                                       else (SINGLE_SPACING,))]
+    for start, stages in starts:
+        if candidates[-1][0].interrupted:
+            break
+        candidates.append(attempt(base, base_model, start, stages))
+    interrupted = candidates[-1][0].interrupted
+    best, binary = _stiffest(candidates)
+    base_model.release()
 
     for level in reversed(levels[:-1]):
-        start = _refined(best.density, level)
-        if best.interrupted:
-            best = replace(best, density=start)
+        if interrupted:
+            best = replace(best, density=_refined(best.density, level))
             continue
         level_model = model if level is problem else fem.Model(level)
-        best = optimizer.run(level, level_model, shifted, optimizer.STAGES_REFINE,
-                             _softened(start, level))
-        done += best.iterations
-    return replace(best, iterations=done), binarize.binarize(problem, model, best.density)
+        limit = PROMISING * binary.compliance
+        refined = []
+        for result, own in candidates:
+            if own.compliance <= limit and not interrupted:
+                refined.append(attempt(level, level_model, _softened(
+                    _refined(result.density, level), level), optimizer.STAGES_REFINE))
+                interrupted = refined[-1][0].interrupted
+        best, binary = _stiffest(refined)
+        candidates = [(best, binary)]
+        level_model.release()
+    if interrupted and len(levels) > 1:
+        binary = binarize.binarize(problem, model, best.density)
+    return replace(best, iterations=done, interrupted=interrupted), binary
+
+
+def _stiffest(candidates: list[tuple[OptimizerResult, Binary]]) -> tuple[OptimizerResult, Binary]:
+    return min(candidates, key=lambda c: c[1].compliance)
+
+
+def _laminates(base: Problem, spacings: tuple[float, ...]) -> list[NDArray[np.float64]]:
+    if base.budget > LAMINATE_BUDGET:
+        return []
+    coarse = base
+    while coarse.n_elements > LAMINATE_ELEMENTS:
+        smaller = setup.coarser(coarse)
+        if smaller is None:
+            break
+        coarse = smaller
+    return laminate.starts(base, coarse, [s * min(base.nx, base.ny) for s in spacings])
 
 
 def _refined(density: NDArray[np.float64], level: Problem) -> NDArray[np.float64]:
