@@ -268,6 +268,22 @@ def parse(raw: dict[str, Any], library: dict[str, Any],
                    preserved, keep_out, fixed, load_cases, settings, raw)
 
 
+def coarser(problem: Problem) -> Problem | None:
+    """The same problem on a mesh with doubled element size, or None if the mesh, regions,
+    loads or supports do not allow it."""
+    if problem.nx % 2 or problem.ny % 2:
+        return None
+    for mask in (problem.preserved, problem.keep_out):
+        blocks = mask.reshape(problem.ny // 2, 2, problem.nx // 2, 2)
+        if np.any(blocks.any(axis=(1, 3)) != blocks.all(axis=(1, 3))):
+            return None
+    raw = {**problem.raw, "mesh": {"nx": problem.nx // 2, "ny": problem.ny // 2}}
+    try:
+        return parse(raw, {}, problem.material)
+    except SetupError:
+        return None
+
+
 def _check_keys(obj: Any, spec: dict[str, bool], name: str, issues: list[str]) -> bool:
     if not isinstance(obj, dict):
         issues.append(f"{name}: must be an object")

@@ -87,6 +87,8 @@ def drop_lower_bound(c: dict[str, Any]) -> None:
 
 
 TAMPERING = {
+    "claim off by more than the margin": (scale(["bounds", "upper_bound_Nmm"], 1 - 5e-7),
+                                         {"gap"}),
     "flipped design element": (flip_first_solid_element, {"upper bound", "material budget",
                                                            "preserved regions", "load path"}),
     "upper bound lowered": (scale(["bounds", "upper_bound_Nmm"], 0.99), {"upper bound"}),

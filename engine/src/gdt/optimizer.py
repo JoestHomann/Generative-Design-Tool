@@ -31,6 +31,9 @@ STAGES = ((1.0, 1.0), (1.2, 1.0), (1.4, 1.0), (1.6, 1.0), (1.8, 1.0), (2.0, 1.0)
 # better on every part, so small problems try both.
 STAGES_PENALTY_FIRST = tuple([(1.0 + k / 4, 1.0) for k in range(9)]
                              + [(3.0, 2.0 ** k) for k in range(1, 6)])
+# Schedule for a finer mesh that starts from the design of a coarser one. The penalty drops
+# back so that members can still split and move.
+STAGES_REFINE = ((2.0, 2.0), (2.0, 4.0), (2.0, 8.0), (2.0, 16.0), (3.0, 16.0), (3.0, 32.0))
 STAGE_ITERATIONS = 20
 FINAL_STAGE_ITERATIONS = 60
 STALL_WINDOW = 10
@@ -85,7 +88,9 @@ def _project_grad(xt: FloatArray, beta: float) -> FloatArray:
 
 
 def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
-        stages: tuple[tuple[float, float], ...] = STAGES) -> OptimizerResult:
+        stages: tuple[tuple[float, float], ...] = STAGES,
+        start: FloatArray | None = None) -> OptimizerResult:
+    """Optimize, from a uniform density or from ``start`` (densities between 0 and 1)."""
     n = problem.n_elements
     free = problem.free
     e0 = problem.material.youngs_modulus_MPa
@@ -97,6 +102,8 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
     x[problem.preserved] = 1.0
     n_free = int(free.sum())
     x[free] = (problem.max_solid - problem.preserved.sum()) / max(n_free, 1)
+    if start is not None:
+        x[free] = start[free]
 
     def physical(xd: FloatArray, beta: float) -> tuple[FloatArray, FloatArray]:
         xt = filt.forward(xd)

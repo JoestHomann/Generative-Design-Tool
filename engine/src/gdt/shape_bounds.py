@@ -45,12 +45,12 @@ from numpy.typing import NDArray
 from scipy.optimize import minimize_scalar
 
 from . import faded_bound, fem, linsolve, topology
-from .setup import Problem
+from .setup import Problem, coarser
 
 FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
 
-SAMPLES = 3            # sample points per element direction for the energy integral
+SAMPLES = 5            # sample points per element direction for the energy integral
 SEARCH_ELEMENTS = 5000  # nu' is searched on a coarsened mesh of about this size
 FADED_SEARCH_ELEMENTS = 1500
 NU_LIMIT = 0.95
@@ -601,17 +601,13 @@ def best_faded_bound(problem: Problem, cases: list[list[_Edge]]) -> faded_bound.
 def _coarsened(problem: Problem, limit: int = SEARCH_ELEMENTS) -> Problem:
     """The same problem on a mesh with doubled element size, as often as the regions, loads
     and supports allow, for the search over nu'."""
-    from . import setup as setup_module
-    while problem.n_elements > limit and problem.nx % 2 == problem.ny % 2 == 0:
-        blocks = [m.reshape(problem.ny // 2, 2, problem.nx // 2, 2)
-                  for m in (problem.preserved, problem.keep_out)]
-        if any(np.any(b.any(axis=(1, 3)) != b.all(axis=(1, 3))) for b in blocks):
+    while problem.n_elements > limit:
+        coarse = coarser(problem)
+        if coarse is None:
             break
-        raw = {**problem.raw, "mesh": {"nx": problem.nx // 2, "ny": problem.ny // 2}}
         try:
-            coarse = setup_module.parse(raw, {}, problem.material)
             boundary(coarse)
-        except (NotApplicable, setup_module.SetupError):
+        except NotApplicable:
             break
         problem = coarse
     return problem

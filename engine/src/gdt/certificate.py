@@ -20,7 +20,9 @@ SCHEMA_VERSION = 1
 TARGET_GAP = 0.05
 STRETCH_GAP = 0.02
 SHAPE_MARGIN = 1e-7  # relative floating-point margin of the shape-independent bounds
-MIN_MARGIN = 1e-9  # relative floating-point margin applied to both bounds
+# Relative floating-point margin of the bounds on the mesh. Two solvers differ by up to 1e-8 in
+# compliance on meshes with 300 000 elements, although their residuals are far smaller.
+MIN_MARGIN = 1e-7
 RESIDUAL_FACTOR = 10.0
 
 ASSUMPTIONS = [

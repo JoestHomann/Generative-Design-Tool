@@ -151,7 +151,8 @@ def _check(cert: dict[str, Any], report: Report, library: dict[str, Any] | None)
                f"recomputed {lb:.10g} N mm, certificate {lb_claim:.10g} N mm")
 
     margin = float(cert["numerics"]["relative_margin"])
-    own = max(MIN_MARGIN, 10 * max(ub_res, lb_res))
+    # the margin must also cover the difference between the two solvers
+    own = max(MIN_MARGIN, 10 * max(ub_res, lb_res), abs(ub / ub_claim - 1), abs(lb / lb_claim - 1))
     gap = (ub * (1 + margin) - lb * (1 - margin)) / (lb * (1 - margin))
     ok = (margin >= own and abs(gap - float(bounds["gap"])) <= GAP_ABS_TOL
           and _close(ub * (1 + margin), float(bounds["upper_bound_adjusted_Nmm"]))

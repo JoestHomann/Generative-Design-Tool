@@ -30,7 +30,7 @@ gdt-check runs/beam/certificate.json --materials data/materials.json
 
 `gdt-check` reads only the certificate (plus, optionally, the material library to verify the material values). It shares no code with the engine, and it exits with code 0 only if every claim is confirmed.
 
-The certificate makes two claims. The main one holds against **every shape** in the envelope. It needs edge loads instead of point loads, and supports that have a length on the envelope's boundary; it is tightest with one roller in x and one in y, or with all supports on one side (see `examples/beam.json`: gap below 5 %). The weaker one compares the design only with on/off patterns of its mesh and works for every setup (`examples/bracket.json`).
+The certificate makes two claims. The main one holds against **every shape** in the envelope. It needs edge loads instead of point loads, and supports that have a length on the envelope's boundary; it is tightest with one roller in x and one in y, or with all supports on one side (see `examples/beam.json` with 70 % material and `examples/beam_half.json` with 50 %: gap below 5 %; the second takes several minutes). The weaker one compares the design only with on/off patterns of its mesh and works for every setup (`examples/bracket.json`).
 
 ## Setup file
 
@@ -47,7 +47,7 @@ JSON, units mm / N / MPa. Origin bottom-left, y up. See [`examples/bracket.json`
 | `keep_out_regions` | Rectangles or circles that must stay empty |
 | `supports` | Rectangles (zero width/height for lines or points); `fix`: `x`, `y` or `xy`. Nodes that touch only keep-out space are not supported; a support entirely inside keep-out regions is an error |
 | `load_cases` | `name`, `weight`, `loads` (limit loads): `point` (`x_mm`, `y_mm`, `fx_N`, `fy_N`) or `edge` (`edge`, `from_mm`, `to_mm`, total `fx_N`, `fy_N`) |
-| `settings` | Optional: `max_iterations`, `tolerance`, `factor_of_safety` (1.5), `fitting_factor` (1.15) |
+| `settings` | Optional: `max_iterations` (per mesh; large problems start on coarser meshes), `tolerance`, `factor_of_safety` (1.5), `fitting_factor` (1.15) |
 
 ## Tests
 

@@ -10,10 +10,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from . import binarize, certificate, fem, image, materials, optimizer, report, setup
-
-
-SECOND_SCHEDULE_MAX_ELEMENTS = 10_000
+from . import binarize, certificate, fem, image, materials, multilevel, optimizer, report, setup
 
 
 @dataclass
@@ -42,13 +39,7 @@ def optimize(source: dict[str, Any] | str | Path, *,
         opt = None
         binary = binarize.clean(problem, usable)
     else:
-        opt = optimizer.run(problem, model, progress)
-        binary = binarize.binarize(problem, model, opt.density)
-        if problem.n_elements <= SECOND_SCHEDULE_MAX_ELEMENTS and not opt.interrupted:
-            other = optimizer.run(problem, model, progress, optimizer.STAGES_PENALTY_FIRST)
-            alternative = binarize.binarize(problem, model, other.density)
-            if alternative.compliance < binary.compliance:
-                opt, binary = other, alternative
+        opt, binary = multilevel.design(problem, model, progress)
     cert = certificate.build(problem, model, binary, opt)
     return Result(cert, binary.design, problem)
 

@@ -7,4 +7,6 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `exp3h.py`, `c3h.py` | Best micro-structured part; `c3h.py` avoids checkerboards and is the one to trust |
 | `dehom.py` | Starting designs from the micro-structured optimum |
 | `clamp.py`, `c5.py` | Faded translation for clamped supports and search over its profile |
+| `dec.py` | Splits the gap into the shares of design, mesh and bound |
+| `mr.py`, `beam_common.py` | Coarse-to-fine optimization with different schedules |
 | `pic.py` | Pictures of designs |
