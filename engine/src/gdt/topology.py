@@ -64,3 +64,14 @@ def support_rank(nodes: NDArray[np.int64], fixed: NDArray[np.bool_], nx: int, h:
 
 def loaded(nodes: NDArray[np.int64], forces: list[NDArray[np.float64]]) -> bool:
     return any(bool(np.any(f[2 * nodes]) or np.any(f[2 * nodes + 1])) for f in forces)
+
+
+def corner_contacts(solid: NDArray[np.bool_], nx: int, ny: int) -> NDArray[np.bool_]:
+    """Marks the lower-left element of every 2 x 2 block whose solid elements touch only at
+    the middle point."""
+    s = solid.reshape(ny, nx)
+    a, b, c, d = s[:-1, :-1], s[:-1, 1:], s[1:, :-1], s[1:, 1:]
+    out = np.zeros((ny, nx), dtype=bool)
+    out[:-1, :-1] = (a & d & ~b & ~c) | (b & c & ~a & ~d)
+    flat: NDArray[np.bool_] = out.ravel()
+    return flat

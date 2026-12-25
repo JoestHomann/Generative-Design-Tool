@@ -1,6 +1,6 @@
 # Generative Design Tool
 
-2D topology optimization for aerospace parts (titanium, aluminium, steel) with a **certified optimality gap**: every result comes with a proof of how far, at most, its stiffness is from the best possible design on the same mesh, plus a standalone checker that re-verifies that proof.
+2D topology optimization for aerospace parts (titanium, aluminium, steel) with a **certified optimality gap**: every result comes with a proof of how far, at most, its stiffness is from the best possible shape, plus a standalone checker that re-verifies that proof. How the proof works: [`docs/adr/0001`](docs/adr/0001-shape-independent-optimality-proof.md).
 
 Requirements and decisions: [`docs/requirements.md`](docs/requirements.md). Material data: [`data/materials.json`](data/materials.json).
 
@@ -15,8 +15,8 @@ pip install -e engine -e checker
 ## Run
 
 ```
-gdt examples/bracket.json --out runs/bracket
-gdt-check runs/bracket/certificate.json --materials data/materials.json
+gdt examples/beam.json --out runs/beam
+gdt-check runs/beam/certificate.json --materials data/materials.json
 ```
 
 `gdt` validates the setup, optimizes, and writes to the output folder:
@@ -29,6 +29,8 @@ gdt-check runs/bracket/certificate.json --materials data/materials.json
 | `design_grid.txt` | One line per element row (top row first), `1` = material |
 
 `gdt-check` reads only the certificate (plus, optionally, the material library to verify the material values). It shares no code with the engine, and it exits with code 0 only if every claim is confirmed.
+
+The certificate makes two claims. The main one holds against **every shape** in the envelope. It needs edge loads instead of point loads, and supports that have a length on the envelope's boundary; it is tightest with one roller in x and one in y (see `examples/beam.json`: gap below 5 %). The weaker one compares the design only with on/off patterns of its mesh and works for every setup (`examples/bracket.json`).
 
 ## Setup file
 

@@ -115,8 +115,10 @@ def load(source: dict[str, Any] | str | Path) -> dict[str, Any]:
     return data
 
 
-def parse(raw: dict[str, Any], library: dict[str, Any]) -> Problem:
-    """Validate a setup and resolve it onto the mesh. Raises SetupError listing all issues."""
+def parse(raw: dict[str, Any], library: dict[str, Any],
+          known_material: mat.Material | None = None) -> Problem:
+    """Validate a setup and resolve it onto the mesh. Raises SetupError listing all issues.
+    ``known_material`` skips the library lookup when the material is already resolved."""
     issues: list[str] = []
     _check_keys(raw, _TOP_KEYS, "setup", issues)
     if issues:
@@ -167,7 +169,7 @@ def parse(raw: dict[str, Any], library: dict[str, Any]) -> Problem:
         _check_keys(mspec, {"id": True, "allowable": False}, "material", material_issues)
     if not material_issues:
         try:
-            material = mat.resolve(raw["material"], library)
+            material = known_material or mat.resolve(raw["material"], library)
         except mat.MaterialError as exc:
             material_issues.append(str(exc))
     if material_issues:

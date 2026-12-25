@@ -9,6 +9,24 @@ def _fmt(v: float | None, digits: int = 4) -> str:
     return "–" if v is None else f"{v:.{digits}g}"
 
 
+def _shape_rows(s: dict[str, Any]) -> list[str]:
+    """Table rows and statement of the proof that holds for every shape."""
+    if s["status"] != "certified":
+        return [f"| Proof against every shape | {s['status']} |", "",
+                f"**Why:** {s.get('reason', '; '.join(s.get('issues', [])))}"]
+    t = s["target"]
+    return [
+        f"| Exact compliance, at most | {s['upper_bound_adjusted_Nmm']:.6g} N·mm |",
+        f"| Best possible for any shape, at least | {s['lower_bound_adjusted_Nmm']:.6g} N·mm |",
+        f"| **Optimality gap, any shape** | **{s['gap_percent']:.2f} %** |",
+        f"| Target (≤ {100 * t['gap_max']:.0f} %) | {'met' if t['met'] else 'not met'} |",
+        f"| Stretch target (≤ {100 * t['stretch_gap_max']:.0f} %) | "
+        f"{'met' if t['stretch_met'] else 'not met'} |",
+        "",
+        f"**What is proven:** {s['statement']}",
+    ]
+
+
 def markdown(cert: dict[str, Any]) -> str:
     b, d, m = cert["bounds"], cert["design"], cert["material"]
     setup = cert["setup"]
@@ -36,7 +54,12 @@ def markdown(cert: dict[str, Any]) -> str:
         f"({100 * d['volume_fraction']:.1f} % of the envelope) |",
         f"| Mass | {d['mass_kg']:.4g} kg |",
     ]
+    lines += _shape_rows(cert["shape_bounds"])
     if b["status"] == "certified":
+        lines += ["", "## Weaker claim: designs on this mesh only", "",
+                  "Compared with every on/off pattern of the mesh, using the compliance on the "
+                  "mesh. The patterns include checkerboards that no real part can use.", "",
+                  "| | |", "| --- | --- |"]
         t = b["target"]
         lines += [
             f"| Compliance (upper bound) | {b['upper_bound_Nmm']:.6g} N·mm |",

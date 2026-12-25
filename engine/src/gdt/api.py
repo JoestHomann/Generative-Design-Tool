@@ -13,6 +13,9 @@ from numpy.typing import NDArray
 from . import binarize, certificate, fem, image, materials, optimizer, report, setup
 
 
+SECOND_SCHEDULE_MAX_ELEMENTS = 10_000
+
+
 @dataclass
 class Result:
     certificate: dict[str, Any]
@@ -41,6 +44,11 @@ def optimize(source: dict[str, Any] | str | Path, *,
     else:
         opt = optimizer.run(problem, model, progress)
         binary = binarize.binarize(problem, model, opt.density)
+        if problem.n_elements <= SECOND_SCHEDULE_MAX_ELEMENTS and not opt.interrupted:
+            other = optimizer.run(problem, model, progress, optimizer.STAGES_PENALTY_FIRST)
+            alternative = binarize.binarize(problem, model, other.density)
+            if alternative.compliance < binary.compliance:
+                opt, binary = other, alternative
     cert = certificate.build(problem, model, binary, opt)
     return Result(cert, binary.design, problem)
 

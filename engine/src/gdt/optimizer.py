@@ -10,8 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
-import scipy.sparse as sp
 from numpy.typing import NDArray
+from scipy.ndimage import convolve
 
 from . import fem
 from .setup import Problem
@@ -22,11 +22,18 @@ Progress = Callable[[int, float, float, float], None]
 PENALTY = 3.0
 E_MIN_RATIO = 1e-9
 ETA = 0.5
-BETA_MAX = 32.0
 MOVE = 0.2
-BETA_STEP_ITERATIONS = 40
+# Continuation (penalty, projection sharpness). A slow rise of the penalty lets many thin
+# members form before the design is forced to 0/1, which avoids poor local optima.
+STAGES = ((1.0, 1.0), (1.2, 1.0), (1.4, 1.0), (1.6, 1.0), (1.8, 1.0), (2.0, 1.0), (2.0, 2.0),
+          (2.0, 4.0), (2.0, 8.0), (2.0, 16.0), (3.0, 16.0), (3.0, 32.0))
+# Second schedule: the penalty reaches 3 before the projection sharpens. Neither schedule is
+# better on every part, so small problems try both.
+STAGES_PENALTY_FIRST = tuple([(1.0 + k / 4, 1.0) for k in range(9)]
+                             + [(3.0, 2.0 ** k) for k in range(1, 6)])
+STAGE_ITERATIONS = 20
+FINAL_STAGE_ITERATIONS = 60
 STALL_WINDOW = 10
-MIN_ITERATIONS_AT_BETA_MAX = 50
 STALL_TOL = 1e-3
 
 
@@ -40,24 +47,29 @@ class OptimizerResult:
     compliance: float
 
 
-def density_filter(problem: Problem) -> tuple[sp.csr_matrix, FloatArray]:
-    """Linear density filter; radius = minimum member size, at least 1.5 elements."""
-    nx, ny = problem.nx, problem.ny
-    r = max(problem.min_member_size / problem.h, 1.5)
-    reach = int(np.ceil(r)) - 1
-    rows, cols, vals = [], [], []
-    for j in range(ny):
-        for i in range(nx):
-            e = j * nx + i
-            for b in range(max(j - reach, 0), min(j + reach, ny - 1) + 1):
-                for a in range(max(i - reach, 0), min(i + reach, nx - 1) + 1):
-                    w = r - np.hypot(i - a, j - b)
-                    if w > 0:
-                        rows.append(e)
-                        cols.append(b * nx + a)
-                        vals.append(w)
-    h = sp.csr_matrix((vals, (rows, cols)), shape=(nx * ny, nx * ny))
-    return h, np.asarray(h.sum(axis=1)).ravel()
+class DensityFilter:
+    """Linear density filter; radius = minimum member size, at least 1.5 elements.
+
+    The filter matrix is symmetric up to the normalization ``total``."""
+
+    def __init__(self, problem: Problem):
+        self.shape = (problem.ny, problem.nx)
+        radius = max(problem.min_member_size / problem.h, 1.5)
+        reach = int(np.ceil(radius)) - 1
+        offset = np.arange(-reach, reach + 1)
+        self.kernel = np.maximum(0.0, radius - np.hypot(*np.meshgrid(offset, offset)))
+        self.total = self._spread(np.ones(problem.n_elements))
+
+    def _spread(self, x: FloatArray) -> FloatArray:
+        out: FloatArray = convolve(x.reshape(self.shape), self.kernel, mode="constant").ravel()
+        return out
+
+    def forward(self, x: FloatArray) -> FloatArray:
+        out: FloatArray = self._spread(x) / self.total
+        return out
+
+    def transpose(self, g: FloatArray) -> FloatArray:
+        return self._spread(g / self.total)
 
 
 def _project(xt: FloatArray, beta: float) -> FloatArray:
@@ -72,12 +84,13 @@ def _project_grad(xt: FloatArray, beta: float) -> FloatArray:
     return out
 
 
-def run(problem: Problem, model: fem.Model, progress: Progress | None = None) -> OptimizerResult:
+def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
+        stages: tuple[tuple[float, float], ...] = STAGES) -> OptimizerResult:
     n = problem.n_elements
     free = problem.free
     e0 = problem.material.youngs_modulus_MPa
     e_min = E_MIN_RATIO * e0
-    filt, filt_sum = density_filter(problem)
+    filt = DensityFilter(problem)
     target = problem.max_solid / n  # volume fraction of physical densities
 
     x = np.zeros(n)
@@ -86,13 +99,14 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None) ->
     x[free] = (problem.max_solid - problem.preserved.sum()) / max(n_free, 1)
 
     def physical(xd: FloatArray, beta: float) -> tuple[FloatArray, FloatArray]:
-        xt = (filt @ xd) / filt_sum
+        xt = filt.forward(xd)
         xp = _project(xt, beta)
         xp[problem.preserved] = 1.0
         xp[problem.keep_out] = 0.0
         return xt, xp
 
-    beta, since_beta = 1.0, 0
+    stage, since_stage = 0, 0
+    penalty, beta = stages[0]
     lam = 0.0
     dc_x = np.zeros(n)
     dv_x = np.zeros(n)
@@ -104,25 +118,25 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None) ->
     try:
         while it < problem.settings.max_iterations:
             it += 1
-            since_beta += 1
+            since_stage += 1
             xt, xp = physical(x, beta)
-            sol = model.solve(e_min + xp ** PENALTY * (e0 - e_min))
+            sol = model.solve(e_min + xp ** penalty * (e0 - e_min))
             compliance = model.compliance(sol)
             energy = model.element_energy(sol)
-            dc_p = -PENALTY * xp ** (PENALTY - 1) * (e0 - e_min) * energy
+            dc_p = -penalty * xp ** (penalty - 1) * (e0 - e_min) * energy
             dp = _project_grad(xt, beta)
             dc_t = dc_p * dp
             dv_t = np.ones(n) * dp
             dc_t[problem.preserved | problem.keep_out] = 0.0
             dv_t[problem.preserved | problem.keep_out] = 0.0
-            dc_x = filt.T @ (dc_t / filt_sum)
-            dv_x = filt.T @ (dv_t / filt_sum)
+            dc_x = filt.transpose(dc_t)
+            dv_x = filt.transpose(dv_t)
             dc_x = np.minimum(dc_x, 0.0)
             dv_x = np.maximum(dv_x, 1e-12)
 
             lo, hi = 0.0, 1e9 * max(1.0, float(-dc_x[free].min()) if n_free else 1.0)
             xnew = x
-            while (hi - lo) / (hi + lo + 1e-300) > 1e-6:
+            while (hi - lo) / (hi + lo + 1e-300) > 1e-5:
                 lam = 0.5 * (lo + hi)
                 cand = x.copy()
                 step = x[free] * np.sqrt(-dc_x[free] / (dv_x[free] * lam))
@@ -139,12 +153,14 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None) ->
             if progress:
                 progress(it, compliance, float(physical(x, beta)[1].mean()), change)
             history.append(compliance)
-            if beta < BETA_MAX and (change < problem.settings.tolerance
-                                    or since_beta >= BETA_STEP_ITERATIONS):
-                beta, since_beta = beta * 2, 0
-            elif beta >= BETA_MAX and (change < problem.settings.tolerance or (
-                    since_beta >= MIN_ITERATIONS_AT_BETA_MAX and _stalled(history))):
-                converged = True
+            settled = change < problem.settings.tolerance
+            if stage < len(stages) - 1:
+                if settled or since_stage >= STAGE_ITERATIONS:
+                    stage, since_stage = stage + 1, 0
+                    penalty, beta = stages[stage]
+            elif settled or (since_stage > STALL_WINDOW and _stalled(history)) \
+                    or since_stage >= FINAL_STAGE_ITERATIONS:
+                converged = settled or _stalled(history)
                 break
     except KeyboardInterrupt:
         interrupted = True
@@ -157,7 +173,6 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None) ->
     scale = float(np.abs(dc_x[free]).max()) if n_free else 1.0
     kkt = float(np.abs(r[free]).max() / scale) if n_free and scale > 0 else 0.0
     return OptimizerResult(xp, it, converged, interrupted, kkt, compliance)
-
 
 
 def _stalled(history: list[float]) -> bool:

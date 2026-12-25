@@ -1,0 +1,80 @@
+"""The shape-independent proof: bounds that hold for every shape in the envelope, not only
+for designs on the mesh."""
+
+from __future__ import annotations
+
+import pytest
+
+import gdt
+from setups import (cantilever, clamped_shear_panel, rolling_beam, tension_bar)
+
+E_7075 = 10.3e3 * 6.894757
+
+
+def shape_bounds(setup: dict) -> dict:
+    b: dict = gdt.optimize(setup).certificate["shape_bounds"]
+    return b
+
+
+def test_solid_tension_bar_is_proven_optimal_exactly() -> None:
+    setup = tension_bar()
+    setup["supports"][1]["width_mm"] = 100.0  # roller along the whole bottom edge
+    b = shape_bounds(setup)
+    exact = 1000.0 ** 2 * 100.0 / (E_7075 * 20.0 * 2.0)
+    assert b["status"] == "certified"
+    assert b["upper_bound_Nmm"] == pytest.approx(exact, rel=1e-8)
+    assert b["lower_bound_Nmm"] == pytest.approx(exact, rel=1e-6)
+    assert b["target"]["stretch_met"]
+
+
+@pytest.mark.parametrize("setup", [rolling_beam(), clamped_shear_panel()],
+                         ids=["rollers", "clamped, two load cases"])
+def test_true_compliance_lies_between_the_bounds(setup: dict) -> None:
+    """A displacement FE solution of the final design underestimates its true compliance, so
+    the rigorous upper bound must lie above it; the lower bound must lie below."""
+    cert = gdt.optimize(setup).certificate
+    b = cert["shape_bounds"]
+    assert b["status"] == "certified", b
+    assert b["lower_bound_Nmm"] < cert["bounds"]["upper_bound_Nmm"] <= b["upper_bound_Nmm"]
+
+
+def test_solid_part_bounds_tighten_as_the_mesh_is_refined() -> None:
+    gaps = [shape_bounds(rolling_beam(nx=n, ny=n // 3, budget=1.0))["gap"] for n in (30, 60, 120)]
+    assert gaps[0] > gaps[1] > gaps[2] > 0
+    assert gaps[2] < 0.02
+
+
+def test_translated_bound_beats_the_plain_relaxation() -> None:
+    b = shape_bounds(rolling_beam(nx=120, ny=40))
+    assert b["load_cases"][0]["proof_poissons_ratio"] > 0.33
+    assert b["lower_bound_Nmm"] > b["plain_lower_bound_Nmm"]
+
+
+def test_changing_poissons_ratio_shifts_compliance_by_the_determinant_integral() -> None:
+    """The identity behind the translated bound, on a solid part with an oblique load:
+    E t (c(nu1) - c(nu2)) = 2 (nu2 - nu1) B, with B taken from the certificate."""
+    results = []
+    for nu in (0.1, 0.4):
+        s = rolling_beam(nx=60, ny=20, budget=1.0)
+        s["load_cases"][0]["loads"].append({"type": "edge", "edge": "right", "from_mm": 12.0,
+                                            "to_mm": 28.0, "fx_N": 4000.0, "fy_N": 1500.0})
+        s["material"] = {"custom": {"name": "m", "youngs_modulus_GPa": 0.001,
+                                    "poissons_ratio": nu, "density_kg_m3": 1000.0}}
+        s["envelope"]["thickness_mm"] = 1.0  # E t = 1
+        results.append(shape_bounds(s))
+    b = results[0]["load_cases"][0]["determinant_integral_N2"]
+    assert abs(b) > 1e6
+    difference = results[0]["upper_bound_Nmm"] - results[1]["upper_bound_Nmm"]
+    assert difference == pytest.approx(2 * (0.4 - 0.1) * b, rel=0.02)
+
+
+@pytest.mark.slow
+def test_gap_target_is_met_on_a_beam_with_seventy_percent_material() -> None:
+    b = shape_bounds(rolling_beam(nx=480, ny=160, budget=0.7))
+    assert b["target"]["met"], b["gap"]
+
+
+def test_point_loads_are_reported_as_not_covered() -> None:
+    b = shape_bounds(cantilever(nx=20, ny=10))
+    assert b["status"] == "not applicable"
+    assert "point" in b["reason"]

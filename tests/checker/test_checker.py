@@ -8,6 +8,7 @@ import copy
 import json
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,7 +19,8 @@ import gdt
 import gdt_check
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
-from setups import bracket, cantilever, tension_bar  # noqa: E402
+from setups import (bracket, cantilever, clamped_shear_panel, rolling_beam,  # noqa: E402
+                    tension_bar)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -169,3 +171,75 @@ def test_report_says_when_material_values_were_not_verified(
     report = gdt_check.check(certificates["bracket"])
     material = next(c for c in report.checks if c.name == "material")
     assert "not verified" in material.detail
+
+
+@pytest.fixture(scope="module")
+def shape_certificates() -> dict[str, dict[str, Any]]:
+    return {name: json.loads(json.dumps(gdt.optimize(setup).certificate)) for name, setup in {
+        "rollers": rolling_beam(nx=36, ny=12), "clamped": clamped_shear_panel(nx=40, ny=20),
+        "oblique load": oblique_beam(36, 12)}.items()}
+
+
+def oblique_beam(nx: int, ny: int) -> dict[str, Any]:
+    """Vertical and horizontal load together, so the determinant integral is not zero."""
+    s = rolling_beam(nx=nx, ny=ny)
+    s["load_cases"][0]["loads"].append(
+        {"type": "edge", "edge": "right", "from_mm": 12.0, "to_mm": 20.0,
+         "fx_N": 1500.0, "fy_N": 700.0})
+    return s
+
+
+@pytest.mark.parametrize("name", ["rollers", "clamped", "oblique load"])
+def test_shape_proofs_pass(shape_certificates: dict[str, dict[str, Any]], name: str) -> None:
+    cert = shape_certificates[name]
+    assert cert["shape_bounds"]["status"] == "certified", cert["shape_bounds"]
+    report = gdt_check.check(cert)
+    assert report.passed, report.summary()
+    assert "shape proof: lower bound" in {c.name for c in report.checks}
+
+
+def test_oblique_case_uses_a_nonzero_determinant_integral(
+        shape_certificates: dict[str, dict[str, Any]]) -> None:
+    case = shape_certificates["oblique load"]["shape_bounds"]["load_cases"][0]
+    assert abs(case["determinant_integral_N2"]) > 1e5
+    assert case["proof_poissons_ratio"] != 0.33
+
+
+def edit_field(field: str, change: Callable[[np.ndarray], None]
+               ) -> Callable[[dict[str, Any]], None]:
+    def apply(c: dict[str, Any]) -> None:
+        case = c["shape_bounds"]["load_cases"][0]
+        x = np.frombuffer(zlib.decompress(base64.b64decode(case[field])), dtype="<f8").copy()
+        change(x)
+        case[field] = base64.b64encode(zlib.compress(x.tobytes())).decode()
+    return apply
+
+
+def bump(x: np.ndarray) -> None:
+    x[int(np.argmax(np.abs(x)))] *= 1.01
+
+
+def move_supports(x: np.ndarray) -> None:
+    x += 1e-3 * np.abs(x).max()
+
+
+SHAPE_TAMPERING = {
+    "upper bound lowered": scale(["shape_bounds", "upper_bound_Nmm"], 0.99),
+    "lower bound raised": scale(["shape_bounds", "lower_bound_Nmm"], 1.01),
+    "gap shrunk": scale(["shape_bounds", "gap"], 0.9),
+    "stress field out of equilibrium": edit_field("airy", bump),
+    "stress field scaled": edit_field("airy", lambda x: x.__imul__(0.9)),
+    "supports moved": edit_field("displacement", move_supports),
+    "load changed": lambda c: c["setup"]["load_cases"][0]["loads"][0].__setitem__("fy_N", -2100.0),
+    "budget enlarged": scale(["setup", "material_budget"], 1.1),
+}
+
+
+@pytest.mark.parametrize("tamper", sorted(SHAPE_TAMPERING))
+def test_tampered_shape_proof_fails(shape_certificates: dict[str, dict[str, Any]],
+                                    tamper: str) -> None:
+    cert = copy.deepcopy(shape_certificates["rollers"])
+    SHAPE_TAMPERING[tamper](cert)
+    report = gdt_check.check(cert)
+    assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
+        report.summary()

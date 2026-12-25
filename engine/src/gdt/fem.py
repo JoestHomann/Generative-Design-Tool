@@ -10,9 +10,9 @@ from dataclasses import dataclass
 
 import numpy as np
 import scipy.sparse as sp
-import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
+from . import linsolve
 from .setup import Problem
 
 FloatArray = NDArray[np.float64]
@@ -66,39 +66,70 @@ class Solution:
     max_relative_residual: float
 
 
+@dataclass
+class _Pattern:
+    """Sparsity structure of the free-dof stiffness matrix for one set of non-empty elements."""
+
+    touched_elements: NDArray[np.bool_]
+    free: NDArray[np.int64]
+    slot: NDArray[np.int64]  # position in the CSR data of each kept element-matrix entry
+    element: NDArray[np.int64]
+    unit_value: FloatArray
+    indices: NDArray[np.int32]
+    indptr: NDArray[np.int32]
+    solver: linsolve.SpdSolver
+
+
 class Model:
     """Assembles and solves K(E_e) u = f for a problem's mesh, supports and load cases."""
 
-    def __init__(self, problem: Problem):
+    def __init__(self, problem: Problem, poissons_ratio: float | None = None):
         self.problem = problem
-        self.ke = element_stiffness(problem.material.poissons_ratio, problem.thickness)
+        nu = problem.material.poissons_ratio if poissons_ratio is None else poissons_ratio
+        self.ke = element_stiffness(nu, problem.thickness)
         self.dofs = element_dofs(problem.nx, problem.ny)
-        self.rows = np.repeat(self.dofs, 8, axis=1).ravel()
-        self.cols = np.tile(self.dofs, (1, 8)).ravel()
         self.forces = [lc.force for lc in problem.load_cases]
         self.weights = np.array([lc.weight for lc in problem.load_cases])
+        self._pattern: _Pattern | None = None
 
-    def stiffness(self, element_modulus: FloatArray) -> sp.csc_matrix:
-        vals = (self.ke.ravel()[None, :] * element_modulus[:, None]).ravel()
+    def _structure(self, nonempty: NDArray[np.bool_]) -> _Pattern:
+        if self._pattern is not None and np.array_equal(self._pattern.touched_elements, nonempty):
+            return self._pattern
         n = self.problem.n_dofs
-        return sp.csc_matrix((vals, (self.rows, self.cols)), shape=(n, n))
+        elements = np.flatnonzero(nonempty)
+        dofs = self.dofs[elements]
+        touched = np.zeros(n, dtype=bool)
+        touched[dofs.ravel()] = True
+        free = np.flatnonzero(touched & ~self.problem.fixed)
+        number = np.full(n, -1, dtype=np.int64)
+        number[free] = np.arange(free.size)
+        i, j = np.triu_indices(8)
+        a, b = number[dofs[:, i]], number[dofs[:, j]]
+        lo, hi = np.minimum(a, b).ravel(), np.maximum(a, b).ravel()
+        keep = lo >= 0
+        keys, slot = np.unique(lo[keep] * free.size + hi[keep], return_inverse=True)
+        self._pattern = _Pattern(
+            nonempty.copy(), free, slot, np.repeat(elements, i.size)[keep],
+            np.tile(self.ke[i, j], elements.size)[keep],
+            (keys % max(free.size, 1)).astype(np.int32),
+            np.searchsorted(keys // max(free.size, 1), np.arange(free.size + 1)).astype(np.int32),
+            linsolve.SpdSolver())
+        return self._pattern
 
     def solve(self, element_modulus: FloatArray) -> Solution:
-        k = self.stiffness(element_modulus)
-        touched = np.zeros(self.problem.n_dofs, dtype=bool)
-        touched[self.dofs[element_modulus > 0].ravel()] = True
-        free = np.flatnonzero(touched & ~self.problem.fixed)
-        kff = k[free][:, free].tocsc()
-        lu = spla.splu(kff, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
-                       options={"SymmetricMode": True})
-        out, worst = [], 0.0
-        for f in self.forces:
+        p = self._structure(element_modulus > 0)
+        data = np.bincount(p.slot, weights=p.unit_value * element_modulus[p.element],
+                           minlength=p.indices.size)
+        upper = sp.csr_matrix((data, p.indices, p.indptr), shape=(p.free.size, p.free.size))
+        rhs = np.stack([f[p.free] for f in self.forces], axis=1)
+        x = p.solver.solve(upper, rhs).reshape(rhs.shape)
+        residual = np.linalg.norm(linsolve.symmetric_product(upper, x) - rhs, axis=0)
+        norm = np.linalg.norm(rhs, axis=0)
+        worst = float(np.max(residual / np.where(norm > 0, norm, 1.0)))
+        out = []
+        for k in range(len(self.forces)):
             u = np.zeros(self.problem.n_dofs)
-            uf = lu.solve(f[free])
-            u[free] = uf
-            norm_f = np.linalg.norm(f[free])
-            res = np.linalg.norm(kff @ uf - f[free]) / norm_f if norm_f > 0 else 0.0
-            worst = max(worst, float(res))
+            u[p.free] = x[:, k]
             out.append(u)
         return Solution(out, worst)
 

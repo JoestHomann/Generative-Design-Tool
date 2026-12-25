@@ -12,12 +12,16 @@ from . import fem, topology
 from .setup import Problem
 
 
+CORNER_LOSS = 1.03  # accepted mesh-compliance increase for removing corner contacts
+
+
 @dataclass
 class Binary:
     design: NDArray[np.bool_]
     feasible: bool
     issues: list[str] = field(default_factory=list)
     removed_islands: int = 0
+    compliance: float = np.inf  # on the mesh; infinite if infeasible or not solvable
 
 
 def binarize(problem: Problem, model: fem.Model, density: NDArray[np.float64]) -> Binary:
@@ -43,8 +47,70 @@ def binarize(problem: Problem, model: fem.Model, density: NDArray[np.float64]) -
             c = _compliance_if_solvable(problem, model, b.design)
             if c < best_c:
                 best, best_c = b, c
+                best.compliance = c
     assert best is not None
+    if best.feasible:
+        # Material that touches only at a corner point carries no load in reality, so a design
+        # without such contacts is preferred whenever it is about as stiff on the mesh.
+        apart = clean(problem, _without_corner_contacts(problem, best.design, density))
+        if apart.feasible and not topology.corner_contacts(
+                apart.design, problem.nx, problem.ny).any():
+            apart.compliance = _compliance_if_solvable(problem, model, apart.design)
+            if apart.compliance <= CORNER_LOSS * best_c:
+                return apart
     return best
+
+
+def _without_corner_contacts(problem: Problem, design: NDArray[np.bool_],
+                             density: NDArray[np.float64]) -> NDArray[np.bool_]:
+    """Fill the denser empty element at every corner contact and every element under a
+    distributed load, then give the added material back by removing the least dense surface
+    elements that no connection or load depends on."""
+    nx, ny = problem.nx, problem.ny
+    design = design.copy()
+    loaded = np.zeros(problem.n_dofs // 2, dtype=np.int64)
+    for lc in problem.load_cases:
+        loaded |= (lc.force[0::2] != 0) | (lc.force[1::2] != 0)
+    lower_left = np.arange(ny)[:, None] * (nx + 1) + np.arange(nx)
+    touching = sum(loaded[lower_left + k] for k in (0, 1, nx + 1, nx + 2)).ravel()
+    design |= (touching >= 2) & problem.free
+    for _ in range(nx + ny):
+        contacts = topology.corner_contacts(design, nx, ny)
+        if not contacts.any():
+            break
+        for low in np.flatnonzero(contacts):  # lower-left element of the 2 x 2 block
+            block = np.array([low, low + 1, low + nx, low + nx + 1])
+            empty = [e for e in block if not design[e]]
+            fillable = [e for e in empty if problem.free[e]]
+            if len(empty) == 2 and fillable:
+                design[max(fillable, key=lambda e: density[e])] = True
+    excess = int(design.sum()) - problem.max_solid
+    if excess <= 0:
+        return design
+    grid = np.zeros((ny + 2, nx + 2), dtype=bool)
+    grid[1:-1, 1:-1] = design.reshape(ny, nx)
+    candidates = np.flatnonzero(design & problem.free & (touching == 0))
+    for e in candidates[np.argsort(density[candidates], kind="stable")]:
+        if excess == 0:
+            break
+        j, i = e // nx + 1, e % nx + 1
+        if _is_removable(grid[j - 1:j + 2, i - 1:i + 2]):
+            grid[j, i] = False
+            excess -= 1
+    out: NDArray[np.bool_] = grid[1:-1, 1:-1].ravel().copy()
+    return out
+
+
+def _is_removable(patch: NDArray[np.bool_]) -> bool:
+    """True if emptying the centre of a 3 x 3 patch keeps its solid edge neighbours
+    connected through the patch and leaves no corner contact."""
+    ring = [patch[0, 0], patch[0, 1], patch[0, 2], patch[1, 2], patch[2, 2], patch[2, 1],
+            patch[2, 0], patch[1, 0]]
+    changes = sum(bool(ring[k]) != bool(ring[k - 1]) for k in range(8))
+    edges = [bool(ring[k]) for k in (1, 3, 5, 7)]
+    if changes != 2 or all(edges):
+        return False
+    return not any(ring[k] and not ring[k - 1] and not ring[(k + 1) % 8] for k in (0, 2, 4, 6))
 
 
 def _compliance_if_solvable(problem: Problem, model: fem.Model,

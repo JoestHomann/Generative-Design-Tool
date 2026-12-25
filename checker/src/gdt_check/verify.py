@@ -23,6 +23,8 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
+from . import shape
+
 REL_TOL = 1e-6        # agreement required between certificate and recomputed values
 MIN_MARGIN = 1e-9     # smallest floating-point margin a certificate may claim
 GAP_ABS_TOL = 1e-6    # the gap is a fraction; compare it absolutely
@@ -162,6 +164,40 @@ def _check(cert: dict[str, Any], report: Report, library: dict[str, Any] | None)
                and t.get("stretch_met") == (gap <= STRETCH_GAP),
                f"gap {100 * gap:.2f} %: target {'met' if gap <= TARGET_GAP else 'not met'}, "
                f"stretch {'met' if gap <= STRETCH_GAP else 'not met'}")
+    _check_shape_proof(cert, mesh, design, report)
+
+
+def _check_shape_proof(cert: dict[str, Any], mesh: _Mesh, design: BArr, report: Report) -> None:
+    """The mesh-independent claim: it holds for every shape, not only designs on the mesh."""
+    proof = cert.get("shape_bounds")
+    if proof is None:
+        return
+    if proof.get("status") != "certified":
+        report.add("shape proof", True, f"no shape-independent claim made "
+                                        f"({proof.get('reason', proof.get('status'))})")
+        return
+    try:
+        r = shape.recompute(cert, design, mesh.preserved, mesh.keep_out, mesh.nx, mesh.ny, mesh.h)
+    except shape.ProofError as exc:
+        report.add("shape proof", False, str(exc))
+        return
+    report.add("shape proof: equilibrium", r["violation"] <= shape.STRESS_TOL,
+               f"largest violation {r['violation']:.1e} of the peak stress")
+    report.add("shape proof: supports", r["support_motion"] == 0.0,
+               "test displacements vanish on the supports")
+    ub, lb = float(proof["upper_bound_Nmm"]), float(proof["lower_bound_Nmm"])
+    report.add("shape proof: upper bound", ub >= r["upper"] * (1 - shape.CLAIM_TOL),
+               f"recomputed {r['upper']:.10g} N mm, certificate {ub:.10g} N mm")
+    report.add("shape proof: lower bound", 0 < lb <= r["lower"] * (1 + shape.CLAIM_TOL),
+               f"recomputed {r['lower']:.10g} N mm, certificate {lb:.10g} N mm")
+    margin = float(proof["relative_margin"])
+    gap = (ub * (1 + margin) - lb * (1 - margin)) / (lb * (1 - margin))
+    t = proof["target"]
+    report.add("shape proof: gap", margin >= shape.MIN_MARGIN
+               and abs(gap - float(proof["gap"])) <= GAP_ABS_TOL
+               and t.get("met") == (gap <= TARGET_GAP)
+               and t.get("stretch_met") == (gap <= STRETCH_GAP),
+               f"recomputed {100 * gap:.4f} %, certificate {100 * float(proof['gap']):.4f} %")
 
 
 def _check_material(spec: dict[str, Any], used: dict[str, Any],

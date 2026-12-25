@@ -1,6 +1,6 @@
 # Generative Design Tool: User Stories and Requirements
 
-Status: draft v2, open questions resolved · Last updated: 2026-10-31
+Status: draft v4 · Last updated: 2026-12-25
 
 ## 1. Product goal
 
@@ -107,7 +107,7 @@ Priorities use MoSCoW: **M** must, **S** should, **C** could, **W** won't (this 
 
 **US-D6 (M):** As Viktor, I want the verifier tested against problems with known optimal solutions, so that I can trust the verifier itself.
 
-**US-D7 (S):** As Viktor, I want a stress check at ultimate load with the margin of safety against the material's allowable stress, so that I see early whether the stiffest design is also strong enough.
+**US-D7 (S):** As Viktor, I want a stress check with margins of safety against the material's allowables (yield at limit load, ultimate at ultimate load), so that I see early whether the stiffest design is also strong enough.
 - The report labels the stress check as a check, not as part of the certificate.
 
 **US-D8 (M):** As Viktor, I want each design marked as meeting or missing the target optimality gap, so that I can tell at a glance whether it is good enough.
@@ -147,12 +147,13 @@ Priorities use MoSCoW: **M** must, **S** should, **C** could, **W** won't (this 
 | FR-17 | The tool shall include a benchmark that runs a fixed set of problems with and without ML warm start and reports wall time, iterations, final compliance and optimality gap for each. | C6 | M |
 | FR-18 | The verifier shall compute the compliance of the binary design (the upper bound) with a finite-element solve independent of the optimizer's own analysis. | D1, D2 | M |
 | FR-19 | The verifier shall compute a lower bound LB from the convex relaxed problem, using a duality or Frank–Wolfe gap so that the value is a valid bound for any relaxed iterate, not only an exact optimum. | D2 | M |
+| FR-19a | The verifier shall also prove a lower and an upper bound that hold for every shape in the envelope, independent of the mesh (ADR 0001), for setups with distributed loads and supports that have a length. For other setups it shall say why this proof does not apply. | D2 | M |
 | FR-20 | The verifier shall report the optimality gap `(c(x_final) − LB) / LB`. | D2, E1 | M |
-| FR-20a | The verifier shall mark each design as meeting or missing the target optimality gap (section 6), with the target value shown. | D8 | M |
+| FR-20a | The verifier shall mark each design as meeting or missing the target optimality gap (section 6), with the target value shown. The target applies to the proof against every shape (FR-19a). | D8 | M |
 | FR-21 | The certificate shall state the mesh, material model (linear elasticity, small deformations), load cases, solver type, solver residual and the floating-point precision used. | D3 | M |
 | FR-22 | A standalone certificate checker shall recompute feasibility, upper bound and lower bound from the certificate file alone, sharing no code with the optimizer or ML components. | D4 | M |
 | FR-23 | The verifier shall report the KKT residual of the optimizer's continuous solution. | D5 | S |
-| FR-23a | The tool shall compute von Mises stress in the binary design at ultimate load (limit load × 1.5 by default, user-adjustable) and report the minimum margin of safety against the material's allowable stress, with a fitting factor (default 1.15, per 14 CFR § 25.625) applied at preserved connection regions. The report shall state that this check is not part of the certificate. | D7 | S |
+| FR-23a | The tool shall compute von Mises stress in the binary design and report the minimum margins of safety: yield allowable against stress at limit load, ultimate allowable against stress at ultimate load (limit load × 1.5 by default, user-adjustable), following 14 CFR § 25.305, with a fitting factor (default 1.15, per 14 CFR § 25.625) applied at preserved connection regions. The report shall state that this check is not part of the certificate. | D7 | S |
 | FR-24 | The verifier shall have automated tests on reference problems with known optima: small problems solved exactly by enumeration or branch-and-bound, and analytical benchmarks (Michell-type structures) where applicable. | D6 | M |
 | FR-25 | The tool shall display the final design with mass, compliance, lower bound and optimality gap. | E1 | M |
 | FR-26 | The tool shall export the design boundary as smoothed geometry in STL. | E2 | S |
@@ -186,7 +187,7 @@ Priorities use MoSCoW: **M** must, **S** should, **C** could, **W** won't (this 
 
 ## 6. Target optimality gap
 
-**Decision (proposed):** a certified gap of **≤ 5 %** is the acceptance target for the MVP, with **≤ 2 %** as the stretch goal. Every design reports its gap whether or not it meets the target.
+**Decision:** a certified gap of **≤ 5 %** is the acceptance target for the MVP, with **≤ 2 %** as the stretch goal. Every design reports its gap whether or not it meets the target.
 
 **Rationale**
 
@@ -195,7 +196,7 @@ Priorities use MoSCoW: **M** must, **S** should, **C** could, **W** won't (this 
 - **What 5 % means in practice.** For stiffness-driven designs, compliance scales roughly with 1 / material volume. A 5 % gap therefore means about 5 % more mass than strictly needed for the same stiffness, on this mesh and model.
 - **It is consistent with aerospace practice.** The design is still sized with a factor of safety of 1.5 on limit loads (14 CFR § 25.303) and a fitting factor of 1.15 at connections (§ 25.625). A ≤ 5 % efficiency gap is small next to these factors and next to the scatter in material allowables. Tighter than about 1–2 % is below what a linear-elastic finite-element model of a 2D mesh can meaningfully resolve.
 
-**Main risk.** The simplest lower bound comes from the convex relaxation, where intermediate densities are allowed. Grey material is stiffness-efficient there, so this bound can sit well below the best solid-or-empty design. The reported gap may then exceed 5 % even when the design is close to optimal. Phase 1 must measure how large this relaxation gap is on the benchmark problems. If it is too large to show ≤ 5 %, the project needs a tighter lower bound (for example branch-and-bound on small sub-problems, or cutting planes). That is a research task, recorded as risk R1.
+**What the target refers to.** Phase 1 compared a design with every on/off pattern of the mesh. Those patterns include checkerboards, whose stiffness the finite-element model overestimates and which no real part can use. The target therefore refers to the proof against every shape (FR-19a, ADR 0001), which uses exact compliances and is not tied to a mesh.
 
 ## 7. Numerical precision
 
@@ -212,17 +213,29 @@ For aerospace parts the floating-point version is enough. Its error is many orde
 
 | ID | Risk | Mitigation |
 | --- | --- | --- |
-| R1 | The convex lower bound is too loose to show a ≤ 5 % gap. | Measure the relaxation gap in phase 1. Research tighter bounds if needed. |
+| R1 | The lower bound is too loose to show a ≤ 5 % gap. | Largely resolved for statically determinate roller supports (ADR 0001). Open: clamped supports, and designs with little material, which need very fine meshes. |
 | R2 | 8 GB VRAM limits model size and resolution for ML training. | Start at 128 × 64 resolution. Use resolution-free models (NITO-style) or mixed precision if needed. |
 | R3 | The ML warm start brings no measurable speed-up. | The benchmark (FR-17) decides. The tool works without ML (NFR-02, NFR-06). |
 
-## 9. Remaining open questions
+## 9. Material data sources
 
-1. **Target gap.** Confirm ≤ 5 % (MVP) and ≤ 2 % (stretch), or set other values.
-2. **Desktop UI framework.** The proposal is PySide6 (Qt for Python), which is mature and works on Windows. Alternatives are Dear PyGui (simpler, GPU-drawn) and a local web interface wrapped as a desktop app.
-3. **Material values.** The library values must come from a cited source (MMPDS, or the supplier's datasheet for AM materials). Do you have access to MMPDS, or should published typical values be used for now?
+**Decision:** the MVP's stiffness optimization needs Young's modulus, Poisson's ratio and density; any reputable cited source is fine for these. The stress check needs design allowables, which only aerospace handbooks provide. Each library entry records its source and the source's status.
 
-## 10. Sources
+| Source | What it gives | Access | Use |
+| --- | --- | --- | --- |
+| MMPDS (successor of MIL-HDBK-5) | Statistically based design allowables (A/B-basis) for aerospace alloys. The industry and certification reference. | Paid, via SAE Mobilus or purchase. | Target source for allowables when available. |
+| MIL-HDBK-5J (2003) | Same kind of allowables, last public edition before MMPDS. | Free; cancelled and superseded, not for certification. | MVP default for allowables, labelled as superseded. |
+| SpringerMaterials (incl. Landolt-Börnstein) | Curated physical and mechanical property data. | Institutional licence (check University of Stuttgart). | Elastic constants and density. |
+| ASM Handbooks Online / ASM Materials Platform | Typical properties of commercial alloys. | Institutional licence (check University of Stuttgart). | Elastic constants, density, typical strengths. |
+| Supplier datasheets (e.g. EOS, SLM Solutions for AlSi10Mg) | Properties of additively manufactured materials, often by build direction. | Free. | AM materials only. |
+
+## 10. Remaining open questions
+
+1. **Material data access.** Check which of the sources in section 9 the University of Stuttgart library licenses (SpringerMaterials, ASM Handbooks Online, SAE Mobilus for MMPDS), and whether the aerospace institutes hold an MMPDS copy.
+
+**Resolved:** target gap ≤ 5 % (MVP), ≤ 2 % (stretch); desktop UI with PySide6 (Qt for Python).
+
+## 11. Sources
 
 - 14 CFR § 25.303, Factor of safety: https://www.law.cornell.edu/cfr/text/14/25.303
 - 14 CFR § 25.625, Fitting factors: https://www.law.cornell.edu/cfr/text/14/25.625
@@ -231,3 +244,5 @@ For aerospace parts the floating-point version is enough. Its error is many orde
 - Stolpe & Bendsøe: Truss topology optimization with discrete design variables, guaranteed global optimality and benchmark examples: https://orbit.dtu.dk/en/publications/truss-topology-optimization-with-discrete-design-variables-guaran/
 - Woldseth, Aage, Bærentzen, Sigmund: On the use of artificial neural networks in topology optimisation (2022): https://arxiv.org/abs/2208.02563
 - Sigmund: On benchmarking and good scientific practise in topology optimization (2022): https://link.springer.com/article/10.1007/s00158-022-03427-2
+- MIL-HDBK-5J (EverySpec): https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/
+- MMPDS Handbook 2023 (SAE Mobilus): https://saemobilus.sae.org/content/B-991

@@ -32,8 +32,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {issue}", file=sys.stderr)
         return 2
     b = result.certificate["bounds"]
+    s = result.certificate["shape_bounds"]
+    if s["status"] == "certified":
+        print(f"Certified against every possible shape: gap {s['gap_percent']:.2f} % (target "
+              f"{'met' if s['target']['met'] else 'not met'}).")
+    else:
+        print(f"No proof against every shape: {s.get('reason', s['status'])}")
     if b["status"] == "certified":
-        print(f"Certified: compliance {b['upper_bound_Nmm']:.6g} N mm, gap "
+        print(f"Certified on the mesh: compliance {b['upper_bound_Nmm']:.6g} N mm, gap "
               f"{b['gap_percent']:.2f} % (target "
               f"{'met' if b['target']['met'] else 'not met'}).")
     else:

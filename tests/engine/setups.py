@@ -125,3 +125,39 @@ def with_changes(setup: Setup, **changes: Any) -> Setup:
     new = copy.deepcopy(setup)
     new.update(changes)
     return new
+
+
+def rolling_beam(nx: int = 60, ny: int = 20, budget: float = 0.5) -> Setup:
+    """Half of a three-point-bending beam with distributed loads: symmetry line on the left,
+    a roller pad bottom right and a load pad top left, each a tenth of the height wide."""
+    h = 2.0
+    pad = max(1, round(ny / 10)) * h
+    width, height = nx * h, ny * h
+    return {
+        "schema_version": 1,
+        "envelope": {"width_mm": width, "height_mm": height, "thickness_mm": 4.0},
+        "mesh": {"nx": nx, "ny": ny},
+        "material": {"id": "al-7075-t6"},
+        "material_budget": budget,
+        "min_member_size_mm": 2.0 * h,
+        "supports": [
+            {"x_mm": 0.0, "y_mm": 0.0, "width_mm": 0.0, "height_mm": height, "fix": "x"},
+            {"x_mm": width - pad, "y_mm": 0.0, "width_mm": pad, "height_mm": 0.0, "fix": "y"},
+        ],
+        "load_cases": [{"name": "bending", "weight": 1.0, "loads": [
+            {"type": "edge", "edge": "top", "from_mm": 0.0, "to_mm": pad,
+             "fx_N": 0.0, "fy_N": -2000.0}]}],
+    }
+
+
+def clamped_shear_panel(nx: int = 40, ny: int = 20, budget: float = 0.5) -> Setup:
+    """Clamped left edge, tangential (shear) load spread over the middle of the right edge."""
+    s = cantilever(nx=nx, ny=ny, budget=budget)
+    s["load_cases"] = [
+        {"name": "shear", "weight": 1.0, "loads": [
+            {"type": "edge", "edge": "right", "from_mm": 12.0, "to_mm": 28.0,
+             "fx_N": 0.0, "fy_N": -1000.0}]},
+        {"name": "pull", "weight": 0.5, "loads": [
+            {"type": "edge", "edge": "right", "from_mm": 12.0, "to_mm": 28.0,
+             "fx_N": 1500.0, "fy_N": 0.0}]}]
+    return s

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import zlib
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from ._version import __version__ as _version
-from . import bounds, fem
+from . import bounds, fem, linsolve, shape_bounds, topology
 from .binarize import Binary
 from .optimizer import OptimizerResult
 from .setup import Problem
@@ -18,6 +19,7 @@ from .setup import Problem
 SCHEMA_VERSION = 1
 TARGET_GAP = 0.05
 STRETCH_GAP = 0.02
+SHAPE_MARGIN = 1e-7  # relative floating-point margin of the shape-independent bounds
 MIN_MARGIN = 1e-9  # relative floating-point margin applied to both bounds
 RESIDUAL_FACTOR = 10.0
 
@@ -69,18 +71,20 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
             "removed_islands": binary.removed_islands,
         },
         "optimizer": None if opt is None else {
-            "method": "SIMP (p = 3), density filter, Heaviside projection, Optimality Criteria",
+            "method": "SIMP (penalty raised from 1 to 3), density filter, Heaviside "
+                      "projection, Optimality Criteria",
             "iterations": opt.iterations, "converged": opt.converged,
             "interrupted": opt.interrupted, "kkt_residual": opt.kkt_residual,
             "final_continuous_compliance_Nmm": opt.compliance,
         },
         "numerics": {
             "precision": "IEEE 754 binary64 (double precision)",
-            "linear_solver": "sparse direct LU (SciPy SuperLU)",
+            "linear_solver": linsolve.NAME,
         },
     }
     if not binary.feasible:
         cert["bounds"] = {"status": "infeasible", "issues": binary.issues}
+        cert["shape_bounds"] = {"status": "infeasible", "issues": binary.issues}
         cert["stress_check"] = None
         return cert
 
@@ -126,8 +130,58 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
                           f"{lb_adj:.6g} N mm; this design's compliance is {ub:.6g} N mm, "
                           f"at most {100 * gap:.2f} % above the best possible."),
         }
+    cert["shape_bounds"] = _shape_bounds(problem, design)
     cert["stress_check"] = stress.check(problem, model, design, sol)
     return cert
+
+
+def encode_compressed(x: NDArray[np.float64]) -> str:
+    return base64.b64encode(zlib.compress(x.astype("<f8").tobytes(), 6)).decode("ascii")
+
+
+def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]:
+    """The mesh-independent proof (see shape_bounds.py) with the fields that establish it."""
+    if topology.corner_contacts(design, problem.nx, problem.ny).any():
+        return {"status": "not applicable",
+                "reason": "parts of the design touch only at a point; refine the mesh"}
+    nu = problem.material.poissons_ratio
+    scale = problem.material.youngs_modulus_MPa * problem.thickness
+    try:
+        cases = shape_bounds.boundary(problem)
+        airy = [shape_bounds.equilibrated_airy(problem, design, edges, nu) for edges in cases]
+    except shape_bounds.NotApplicable as exc:
+        return {"status": "not applicable", "reason": str(exc)}
+    except RuntimeError as exc:
+        return {"status": "no bound established", "reason": str(exc)}
+    energies = [shape_bounds.airy_energy(problem, design, phi, nu) for phi in airy]
+    ub = sum(lc.weight * e for lc, e in zip(problem.load_cases, energies)) / scale
+    low, plain = shape_bounds.best_lower_bound(problem, cases)
+    lb = low.scaled_value / scale
+    if not (np.isfinite(lb) and np.isfinite(ub) and lb > 0):
+        return {"status": "no bound established", "reason": "no positive lower bound found"}
+    ub_adj, lb_adj = ub * (1 + SHAPE_MARGIN), lb * (1 - SHAPE_MARGIN)
+    gap = (ub_adj - lb_adj) / lb_adj
+    return {
+        "status": "certified",
+        "upper_bound_Nmm": ub, "lower_bound_Nmm": lb, "plain_lower_bound_Nmm": plain / scale,
+        "upper_bound_adjusted_Nmm": ub_adj, "lower_bound_adjusted_Nmm": lb_adj,
+        "relative_margin": SHAPE_MARGIN, "gap": gap, "gap_percent": 100 * gap,
+        "target": {"gap_max": TARGET_GAP, "met": bool(gap <= TARGET_GAP),
+                   "stretch_gap_max": STRETCH_GAP, "stretch_met": bool(gap <= STRETCH_GAP)},
+        "level": low.level,
+        "encoding": "float64 little-endian, zlib, base64",
+        "load_cases": [{
+            "name": lc.name, "proof_poissons_ratio": low.nu[k],
+            "determinant_integral_N2": low.determinants[k],
+            "airy": encode_compressed(airy[k]),
+            "displacement": encode_compressed(low.displacements[k]),
+        } for k, lc in enumerate(problem.load_cases)],
+        "statement": (f"No shape of any kind inside the envelope that respects the preserved and "
+                      f"keep-out regions and uses at most {100 * problem.budget:g} % of the "
+                      f"envelope has a compliance below {lb_adj:.6g} N mm. This design's exact "
+                      f"compliance is at most {ub_adj:.6g} N mm, so it is at most "
+                      f"{100 * gap:.2f} % above the best possible."),
+    }
 
 
 def _material(problem: Problem) -> dict[str, Any]:
