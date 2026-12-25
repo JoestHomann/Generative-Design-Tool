@@ -294,23 +294,31 @@ def _swept(loads: dict[Edge, tuple[FArr, bool, bool]], nx: int, ny: int
 
 def _faded_lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, keep_out: BArr,
                  nu: float) -> tuple[float, float]:
-    """Lower bound times E t for supports on one side, and the largest support motion.
+    """Lower bound times E t from a translation k(x) that fades out towards the supports, and
+    the largest support motion. k is zero outside the columns first..last, which are free of
+    supports. They end at the free side opposite to the stated one, or at further supports.
 
     For every column with translation k(x) and slope k', any shape satisfies
 
         compliance * E t >= K + sum over columns of [ swept area of q * k' - M(b) ]
                             + 2 work(u) - (volume term of w),
 
-    with w = sup over s of 2 s : (strain(u) - e) - R(s). See ADR 0002 for the derivation."""
-    side = proof["supported_side"]
+    with w = sup over s of 2 s : (strain(u) - e) - R(s). See ADR 0002 and,
+    for a stretch between supports, ADR 0003 for the derivation."""
+    side = proof["left_side"]
     if side not in ("left", "right", "bottom", "top"):
-        raise ProofError("unknown supported side")
+        raise ProofError("unknown side")
     setup, (preserved, keep_out) = _to_frame(setup, [preserved, keep_out], side)
     ny, nx = preserved.shape
     h = float(setup["envelope"]["width_mm"]) / nx
     held = _supports(setup, nx, ny, h)
-    if any(a[0] != 0 or b[0] != 0 for a, b in held):
-        raise ProofError("not all supports lie on the stated side")
+    first, last, open_end = int(proof["first_column"]), int(proof["last_column"]), proof["free_end"]
+    if not 0 <= first < last <= nx or not isinstance(open_end, bool) or (open_end and last != nx):
+        raise ProofError("invalid stretch")
+    for a, b in held:
+        if max(a[0], b[0]) > first and (open_end or min(a[0], b[0]) < last):
+            raise ProofError("a support lies inside the stretch")
+    constant = 2 * np.pi if open_end else np.pi  # closed or open curves on each line
     grid = np.linspace(0.0, 1.0, POINTS)
     tw = np.full(POINTS, 1.0 / (POINTS - 1))
     tw[[0, -1]] /= 2
@@ -322,25 +330,43 @@ def _faded_lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, 
     for claim, case in zip(proof["load_cases"], setup["load_cases"]):
         weight, kappa = float(case["weight"]), float(claim["kappa"])
         alpha, ramp = float(claim["alpha"]), int(claim["ramp_columns"])
+        far = int(claim["far_ramp_columns"])
         loads = _loads(case, nx, ny, h)
-        if any(a[0] == b[0] == 0 for a, b in loads):
-            raise ProofError("a load acts on the supported side")
-        if kappa != 0 and any(a[1] == b[1] and a[0] < ramp for a, b in loads):
-            raise ProofError("a load acts beside the ramp")
-        if not (1 <= ramp <= nx and alpha > 0 and -1 < nu < 1):
+        if not (1 <= ramp and ramp + far <= last - first and (far == 0 if open_end else far >= 1)
+                and alpha > 0 and -1 < nu < 1):
             raise ProofError("invalid translation")
-        force, swept = _swept(loads, nx, ny)
-        q = _decode(claim["reference"], 2 * (ny + 1) * ramp).reshape(ny + 1, ramp, 2)
-        end = np.array([-force[1], force[0]])
-        if np.abs(q[0]).max() > 1e-9 * np.abs(end).max() \
-                or np.abs(q[-1] - end).max() > 1e-9 * np.abs(end).max():
-            raise ProofError("the reference field has wrong end values")
         slope = np.zeros(nx)
-        slope[:ramp] = kappa / ramp
-        strength = np.abs(slope) * ny / (2 * np.pi)
+        slope[first:first + ramp] = kappa / ramp
+        slope[last - far:last] = -kappa / max(far, 1)
+        if any(a[1] == b[1] and slope[a[0]] != 0 for a, b in loads):
+            raise ProofError("a load acts beside a ramp")
+        inside = {(a, b): entry for (a, b), entry in loads.items()
+                  if max(a[0], b[0]) > first and (open_end or min(a[0], b[0]) < last)}
+        columns = np.r_[first:first + ramp, last - far:last]
         full = np.zeros((ny + 1, nx, 2))
-        full[:, :ramp] = q
+        full[:, columns] = _decode(claim["reference"], 2 * (ny + 1) * columns.size).reshape(
+            ny + 1, columns.size, 2)
+        size = np.abs(full).max()
+        if np.abs(full[0]).max() > 1e-9 * size:
+            raise ProofError("the reference field does not start at zero")
+        passed = np.zeros(2)  # factor of the integrals of (sxx, sxy) over a line of the first ramp
+        if open_end:
+            force, swept = _swept(inside, nx, ny)
+            end = np.array([-force[1], force[0]])
+            if np.abs(full[-1][columns] - end).max() > 1e-9 * np.abs(end).max():
+                raise ProofError("the reference field has wrong end values")
+        else:
+            low, swept_low = _swept({e: v for e, v in inside.items() if e[0][1] == 0}, nx, ny)
+            up, swept_up = _swept({e: v for e, v in inside.items() if e[0][1] != 0}, nx, ny)
+            # p = grad(Airy) gains `below` along the lower side and `above` along the upper side
+            below, above = np.array([-low[1], low[0]]), np.array([up[1], -up[0]])
+            swept = swept_low + swept_up + float(below[0] * above[1] - below[1] * above[0])
+            passed = kappa * (below + above)
+        strength = np.abs(slope) * ny / constant
         dq = np.diff(full, axis=0)
+        middle = full[-1] / 2
+        extra = np.zeros((nx, 2))
+        extra[first:first + ramp] = passed / (2 * ramp)
         total += weight * (kappa * swept + float(np.sum(
             slope * (full[:-1, :, 0] * dq[:, :, 1] - full[:-1, :, 1] * dq[:, :, 0])
             - strength * (alpha * dq[:, :, 1] ** 2 + dq[:, :, 0] ** 2 / alpha))))
@@ -356,16 +382,17 @@ def _faded_lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, 
                 _load_at(entry, axis, gauss) * moved, axis=1)))
         ll, lr, ul, ur = u[:-1, :-1], u[:-1, 1:], u[1:, :-1], u[1:, 1:]
         for ix, x in enumerate(grid):
-            v = nu + kappa * np.minimum((np.arange(nx) + x) / ramp, 1.0)
+            v = nu + np.concatenate([[0.0], np.cumsum(slope)])[:-1] + x * slope
             axial, shear = 1 - strength * alpha, 2 * (1 + v) - strength / alpha
             if np.any(axial <= 0) or np.any(axial - v**2 <= 0) or np.any(shear <= 0):
                 raise ProofError("the translated energy is not convex")
             for iy, y in enumerate(grid):
                 dx = (lr - ll) * (1 - y) + (ur - ul) * y
                 dy = (ul - ll) * (1 - x) + (ur - lr) * x
-                field = full[:-1] + y * dq
-                exx = dx[..., 0] + slope * field[..., 0] - strength * alpha * dq[..., 1]
-                gxy = dx[..., 1] + dy[..., 0] + slope * field[..., 1] + strength / alpha * dq[..., 0]
+                field = full[:-1] + y * dq - middle
+                exx = dx[..., 0] - extra[:, 0] + slope * field[..., 0] - strength * alpha * dq[..., 1]
+                gxy = (dx[..., 1] + dy[..., 0] - extra[:, 1] + slope * field[..., 1]
+                       + strength / alpha * dq[..., 0])
                 eyy = dy[..., 1]
                 density[:, :, ix, iy] += weight * (
                     (exx**2 + 2 * v * exx * eyy + axial * eyy**2) / (axial - v**2)

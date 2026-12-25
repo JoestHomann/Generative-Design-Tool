@@ -151,10 +151,13 @@ def _plain_fields(problem: Problem, low: shape_bounds.LowerBound) -> dict[str, A
 
 
 def _faded_fields(bound: faded_bound.FadedBound) -> dict[str, Any]:
-    return {"method": "faded translation", "level": bound.level, "supported_side": bound.side,
-            "frame": "mirrored or transposed so that the supported side is on the left",
+    return {"method": "faded translation", "level": bound.level, "left_side": bound.stretch.side,
+            "frame": "mirrored or transposed so that the side named above is on the left",
+            "first_column": bound.stretch.first, "last_column": bound.stretch.last,
+            "free_end": bound.stretch.free_end,
             "load_cases": [
-                {"kappa": f.kappa, "ramp_columns": f.ramp, "alpha": f.alpha,
+                {"kappa": f.kappa, "ramp_columns": f.ramp, "far_ramp_columns": f.far_ramp,
+                 "alpha": f.alpha,
                  "displacement": encode_compressed(u), "reference": encode_compressed(q)}
                 for f, u, q in zip(bound.fades, bound.displacements, bound.references)]}
 

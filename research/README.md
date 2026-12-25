@@ -12,4 +12,6 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `fade_search.py` | Best parameters of the faded translation |
 | `restart_variants.py` | Member sizes and schedules on the finer meshes |
 | `ordering.py` | Fill-in of two matrix orderings |
+| `two_ended_fade.py`, `two_ended_search.py` | Translation between supports, and its best parameters |
+| `section_force_box.py`, `section_force_split.py` | Case split over the unknown section force |
 | `pic.py` | Pictures of designs |

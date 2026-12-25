@@ -47,6 +47,6 @@ The best micro-structured part, computed without checkerboards, lies about 1 % (
 
 - Loads need a length (edge loads) and supports must be segments of the envelope's boundary. A point load deflects a real part infinitely, so no exact compliance exists. Other setups keep only the mesh claim, and the certificate says why.
 - Tangential edge loads ramp to zero across their first and last element, because shear stress must vanish at a free corner.
-- Clamped supports, or more than two rollers, leave B unknown. If all supports lie on one side of the envelope, ADR 0002 applies. Otherwise the proof uses ν' = ν and the bound is weaker.
+- Clamped supports, or more than two rollers, leave B unknown. If all supports lie on one side of the envelope, ADR 0002 applies, and ADR 0003 for most other layouts. Otherwise the proof uses ν' = ν and the bound is weaker.
 - Small gaps need fine meshes and many thin members. With little material the last few percent are expensive.
 - The proof is two-dimensional. In 3D there is no equally simple invariance.

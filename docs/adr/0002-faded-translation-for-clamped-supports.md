@@ -29,6 +29,6 @@ A free search over the ramp's shape improved the bound by less than 0.1 points, 
 
 ## Consequences
 
-- Loads on the two neighbouring sides must keep clear of the ramp. Loads on the supported side are not covered.
-- Supports on two or more sides still use the plain bound, unless ADR 0001 applies.
+- Loads on the two neighbouring sides must keep clear of the ramp. Loads on the supported side do not matter, because the translation is zero there.
+- Supports on two or more sides: see ADR 0003.
 - The checker transforms the setup itself, recomputes every term and needs no equation solver.

@@ -19,7 +19,7 @@ import gdt
 import gdt_check
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
-from setups import (bracket, cantilever, clamped_panel_on, clamped_shear_panel,  # noqa: E402
+from setups import (bracket, bridge, cantilever, clamped_panel_on, clamped_shear_panel,  # noqa: E402
                     rolling_beam, tension_bar)
 
 REPO = Path(__file__).resolve().parents[2]
@@ -256,7 +256,7 @@ FADED_TAMPERING = {
         "kappa", 0.7),
     "ramp shortened": lambda c: c["shape_bounds"]["load_cases"][0].__setitem__(
         "ramp_columns", 1),
-    "wrong side": lambda c: c["shape_bounds"].__setitem__("supported_side", "bottom"),
+    "wrong side": lambda c: c["shape_bounds"].__setitem__("left_side", "bottom"),
     "reference moved": edit_field("reference", move_supports),
     "supports moved": edit_field("displacement", move_supports),
 }
@@ -268,6 +268,42 @@ def test_tampered_faded_proof_fails(shape_certificates: dict[str, dict[str, Any]
     cert = copy.deepcopy(shape_certificates["clamped right"])
     assert cert["shape_bounds"]["method"] == "faded translation"
     FADED_TAMPERING[tamper](cert)
+    report = gdt_check.check(cert)
+    assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
+        report.summary()
+
+
+BRIDGE_TAMPERING = {
+    "claimed to have a free end": lambda c: c["shape_bounds"].__setitem__("free_end", True),
+    "stretch covers a support": lambda c: c["shape_bounds"].__setitem__("last_column", 57),
+    "second ramp dropped": lambda c: c["shape_bounds"]["load_cases"][0].__setitem__(
+        "far_ramp_columns", 0),
+    "lower bound raised": scale(["shape_bounds", "lower_bound_Nmm"], 1.005),
+    "sideways load changed": lambda c: c["setup"]["load_cases"][0]["loads"][0].__setitem__(
+        "fx_N", 100.0),
+    "reference moved": edit_field("reference", move_supports),
+}
+
+
+@pytest.fixture(scope="module")
+def bridge_certificates() -> dict[str, dict[str, Any]]:
+    return {kind: json.loads(json.dumps(gdt.optimize(bridge(kind, 0.4)).certificate))
+            for kind in ("pads", "ends", "end and pad")}
+
+
+@pytest.mark.parametrize("kind", ["pads", "ends", "end and pad"])
+def test_bridge_certificates_pass(bridge_certificates: dict[str, dict[str, Any]],
+                                  kind: str) -> None:
+    report = gdt_check.check(bridge_certificates[kind])
+    assert report.passed, report.summary()
+
+
+@pytest.mark.parametrize("tamper", sorted(BRIDGE_TAMPERING))
+def test_tampered_bridge_proof_fails(bridge_certificates: dict[str, dict[str, Any]],
+                                     tamper: str) -> None:
+    cert = copy.deepcopy(bridge_certificates["end and pad"])
+    assert not cert["shape_bounds"]["free_end"]
+    BRIDGE_TAMPERING[tamper](cert)
     report = gdt_check.check(cert)
     assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
         report.summary()

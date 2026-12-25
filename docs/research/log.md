@@ -11,6 +11,10 @@ Goal: a certified gap of at most 5 % against every shape, for all typical setups
 | Beam on rollers | 30 % | 12.4 % (480 × 160, experiment) | open |
 | Clamped panel | 70 % | 4.3 % (480 × 240) | met |
 | Clamped panel | 50 % | 4.7 % (1280 × 640) | met |
+| Beam on two clamped feet | 50 % | 2.9 % (480 × 160) | met |
+| Beam, clamped end and foot | 50 % | 4.2 % (960 × 320) | met |
+| Beam, both ends clamped | 70 % | 4.7 % (480 × 160) | met |
+| Beam, both ends clamped | 50 % | 6.8 % (960 × 320) | open |
 
 ## Entries
 
@@ -64,8 +68,20 @@ The certified gap of the unchanged 640 × 320 design fell from 7.0 % to 5.6 %, t
 
 Certified and checked with the final code of this cycle: `clamped_half.json` 4.71 % (19 min), `beam_half.json` 4.86 % (5.5 min), `beam.json` 3.46 % (1.5 min), on two cores.
 
+**17. Can the translation be used between supports?** Yes, see ADR 0003. It fades out at both ends; the unknown section force makes the curves open and the constant H/π. On solid parts the bound stays below the finite-element value for every sign and load direction and reaches it within 1.5 %, which checks all terms.
+
+**18. Why did the gain vanish on fine meshes at first?** The repeated update of the reference field diverged: +1.4 % on 60 × 20 turned into −1.1 % on 480 × 160. The bound is concave in the reference, but full steps overshoot in the horizontal thrust, which is soft. Steps that do not help are now taken back and halved. The gain is then 1.4 % on every mesh.
+
+**19. How much more would a known section force give?** With H/(2π) the gain would be 2.8 % instead of 1.5 % (50 % material) and 3.0 % instead of 1.4 % (30 %), on 90 × 30.
+
+**20. Can that be reached by a case split?** Partly, prototype only (`research/section_force_split.py`). Either the force lies in a small box around the expected value, or outside, where the detour costs stiffness. The shear force is stiff: outside a box of ±20 % of the load the bound rises by more than 10 %, so the box can be much smaller. The thrust is soft: ±5 % gains almost nothing, so several boxes are needed. Estimate: about 7 convex problems for 0.7 points at 50 %. Not built in yet.
+
+**21. Can the unknown end value be paid for in the middle of the stretch?** No, by a calculation on paper: near H/π the price there is about 2.5 times the saving in the ramps.
+
+Certified and checked with the final code of this cycle: `bridge.json` 2.87 %, `beam.json` 3.46 %, `beam_half.json` 4.86 %, `clamped_half.json` 4.73 %.
+
 ## Open questions
 
+- Beam with both ends clamped at 50 %: build in the case split of entry 20, or a finer mesh?
 - 30 % material: finer meshes, or a better bound? For the beam the bound alone leaves about 2.5 points.
-- Supports on two or more sides (for example a beam clamped at both ends).
 - Evaluating the upper bound on a refined mesh would gain up to 0.3 points (entry 6). Is that worth the larger certificate?

@@ -3,11 +3,15 @@ for designs on the mesh."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 import gdt
-from setups import (cantilever, clamped_panel_on, clamped_shear_panel, rolling_beam,
+from gdt import faded_bound, materials, setup as problem_setup
+from gdt import shape_bounds as sb
+from setups import (bridge, cantilever, clamped_panel_on, clamped_shear_panel, rolling_beam,
                     tension_bar)
 
 E_7075 = 10.3e3 * 6.894757
@@ -120,3 +124,50 @@ def test_area_inequality_behind_the_faded_translation() -> None:
         waves = np.vstack([np.sin(k * np.pi * t), 1 - np.cos(2 * k * np.pi * t)])
         assert ratio(rng.normal(size=(2, 12)) / np.tile(k.ravel(), 2) @ waves) \
             <= 1 / (2 * np.pi) * (1 + 1e-6)
+
+
+LAYOUTS = ["pads", "ends", "end and pad"]
+
+
+@pytest.mark.parametrize("kind", ["ends", "end and pad"])
+def test_translation_between_supports_beats_the_plain_bound(kind: str) -> None:
+    b = shape_bounds(bridge(kind, budget=0.4))
+    assert b["status"] == "certified" and b["method"] == "faded translation"
+    assert not b["free_end"]
+    assert b["lower_bound_Nmm"] > 1.003 * b["plain_lower_bound_Nmm"]
+
+
+@pytest.mark.parametrize("kind", LAYOUTS)
+@pytest.mark.parametrize("kappa", [0.3, -0.5])
+def test_translation_between_supports_is_nearly_exact_for_a_solid_part(kind: str,
+                                                                      kappa: float) -> None:
+    """With the exact stresses as reference nothing is lost, whatever the translation. This
+    checks every term, including those of the unknown section force."""
+    problem = problem_setup.parse(bridge(kind, budget=1.0), materials.load_library(None))
+    held = [(e.a, e.b) for e in sb.boundary(problem)[0] if e.fix]
+    stretch = next(s for s in faded_bound.stretches(problem, held) if not s.free_end)
+    relaxation = sb._faded_relaxation(replace(problem, thickness=1.0), stretch)
+    assert relaxation is not None
+    plain = relaxation.evaluate([faded_bound.Fade(0.0, 1, 1.0, 1)], 1)
+    assert plain is not None and relaxation.density is not None
+    relaxation.cases[0].reference = relaxation.cases[0].field(relaxation.density)
+    moved = relaxation.evaluate([relaxation.fade(0, kappa, 20, 0.7)], 1)
+    assert moved is not None
+    assert 0.985 * plain.value < moved.value < 1.001 * plain.value
+
+
+def test_open_curve_encloses_at_most_a_semicircle() -> None:
+    rng = np.random.default_rng(4)
+    t = np.linspace(0.0, 1.0, 2001)
+
+    def ratio(r: np.ndarray) -> float:
+        d = np.diff(r) * 2000
+        swept = abs(float(np.sum(r[0, :-1] * r[1, 1:] - r[1, :-1] * r[0, 1:])))
+        return swept / (2 * float(np.sqrt(np.mean(d[0]**2) * np.mean(d[1]**2))))
+
+    assert ratio(np.array([np.sin(np.pi * t), 1 - np.cos(np.pi * t)])) \
+        == pytest.approx(1 / np.pi, rel=1e-5)
+    k = np.arange(1, 7)[:, None]
+    waves = np.vstack([t[None], np.sin(k * np.pi * t), 1 - np.cos(k * np.pi * t)])
+    for _ in range(300):
+        assert ratio(rng.normal(size=(2, 13)) @ waves) <= 1 / np.pi * (1 + 1e-6)

@@ -31,7 +31,8 @@ that vanishes on the supports and any lambda >= 0,
                - integral over the preserved area of w(u),
 
 w being the strain energy density (doubled) of solid material. With clamped supports B is not
-known; faded_bound.py covers them if all supports lie on one side, otherwise nu' = nu is used. The best nu' is found by search; every value gives a valid bound.
+known; faded_bound.py covers them. The best nu' is found by search; every value gives a valid
+bound.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ BoolArray = NDArray[np.bool_]
 SAMPLES = 5            # sample points per element direction for the energy integral
 SEARCH_ELEMENTS = 5000  # nu' is searched on a coarsened mesh of about this size
 FADED_SEARCH_ELEMENTS = 1500
+STRETCHES = 3           # support-free stretches that are tried, longest first
 REFINED_UPDATES = 2     # of the reference field on each finer mesh
 NU_LIMIT = 0.95
 RELAXED_ITERATIONS = 60
@@ -567,58 +569,83 @@ def lower_bound(problem: Problem, cases: list[list[_Edge]], nus: list[float]) ->
     return LowerBound(value, nus, level, displacements, determinants)
 
 
-def _faded_relaxation(problem: Problem) -> faded_bound.Relaxation | None:
-    """The faded relaxation of a problem already in its frame, or None if loads on the sides
-    next to the supports leave no room for the ramp."""
+def _faded_loads(problem: Problem, edges: list[_Edge], stretch: faded_bound.Stretch
+                 ) -> faded_bound.Loads:
+    first, last = stretch.first, stretch.last
+    limits = [last - first, last - first]
+    parts: dict[str, tuple[FloatArray, float]] = {}
+    start = next(k for k, e in enumerate(edges) if e.a == (0, 0))
+    for e in edges[start:] + edges[:start]:  # lower side, right side, upper side, left side
+        lo, hi = sorted((e.a[0], e.b[0]))
+        if e.fix or not e.force.any() or hi <= first or (lo >= last and not stretch.free_end):
+            continue
+        if lo < hi:
+            limits = [min(limits[0], lo - first), min(limits[1], last - hi)]
+        side = "all" if stretch.free_end else "lower" if e.a[1] == e.b[1] == 0 else "upper"
+        g, area = parts.get(side, (np.zeros(2), 0.0))
+        for x, w in zip(_G, _W):
+            p, t = g + _cumulative(e, x), _traction(e, x)
+            area += w * float(p[0] * t[1] - p[1] * t[0])
+        parts[side] = (g + e.force, area)
+    nothing = (np.zeros(2), 0.0)
+    if stretch.free_end:
+        g, area = parts.get("all", nothing)
+        return faded_bound.Loads(np.array([-g[1], g[0]]), area, *limits)
+    (lower, area_lower), (upper, area_upper) = (parts.get(s, nothing) for s in ("lower", "upper"))
+    b, t = np.array([-lower[1], lower[0]]), np.array([upper[1], -upper[0]])
+    return faded_bound.Loads(t + b, area_lower + area_upper + float(b[0] * t[1] - b[1] * t[0]),
+                             *limits)
+
+
+def _faded_relaxation(problem: Problem, stretch: faded_bound.Stretch
+                      ) -> faded_bound.Relaxation | None:
+    """The faded relaxation of a problem already in its frame, or None if loads leave no room
+    for the ramps."""
     cases = boundary(problem)
-    loaded = [min(e.a[0], e.b[0]) for edges in cases for e in edges
-              if e.force.any() and e.tangent[0] != 0]
-    max_ramp = min([problem.nx, *loaded])
-    if max_ramp < 2 or any(e.fix and e.a[0] != 0 for e in cases[0]) or any(
-            e.force.any() and e.a[0] == e.b[0] == 0 for edges in cases for e in edges):
+    loads = [_faded_loads(problem, edges, stretch) for edges in cases]
+    if any(own.max_ramp < 2 or (not stretch.free_end and own.max_far_ramp < 2) for own in loads):
         return None
-    totals, swept = [], []
-    for edges in cases:
-        start = next(k for k, e in enumerate(edges) if e.a == (0, 0))
-        g, area = np.zeros(2), 0.0
-        for e in edges[start:] + edges[:start]:
-            if e.fix or not e.force.any():
-                continue
-            for x, w in zip(_G, _W):
-                p, t = g + _cumulative(e, x), _traction(e, x)
-                area += w * float(p[0] * t[1] - p[1] * t[0])
-            g = g + e.force
-        totals.append(g)
-        swept.append(area)
-    return faded_bound.Relaxation(problem, totals, swept,
-                                  lambda k, u: external_work(problem, cases[k], u), max_ramp)
+    return faded_bound.Relaxation(problem, stretch, loads,
+                                  lambda k, u: external_work(problem, cases[k], u))
 
 
 def best_faded_bound(problem: Problem, cases: list[list[_Edge]]) -> faded_bound.FadedBound | None:
-    """The bound for supports that all lie on one side of the envelope (see faded_bound.py)."""
-    side = faded_bound.supported_side(problem, [(e.a, e.b) for e in cases[0] if e.fix])
-    if side is None:
+    """The best bound with a translation that fades out towards the supports."""
+    best: tuple[float, Problem, faded_bound.Relaxation, list[faded_bound.Fade]] | None = None
+    unit = replace(problem, thickness=1.0)
+    for stretch in faded_bound.stretches(problem, [(e.a, e.b) for e in cases[0] if e.fix]
+                                         )[:STRETCHES]:
+        framed = replace(faded_bound.problem_in_frame(problem, stretch.side), thickness=1.0)
+        coarse = _coarsened(framed, FADED_SEARCH_ELEMENTS)
+        factor = framed.nx // coarse.nx
+        if stretch.first % factor or stretch.last % factor:
+            continue
+        relaxation = _faded_relaxation(coarse, replace(stretch, first=stretch.first // factor,
+                                                       last=stretch.last // factor))
+        if relaxation is None:
+            continue
+        fades = relaxation.search()
+        relaxation.restart()
+        bound = relaxation.evaluate(fades, faded_bound.REFERENCE_UPDATES)
+        if bound is not None and (best is None or bound.value > best[0]):
+            best, unit = (bound.value, coarse, relaxation, fades), framed
+            result = bound
+    if best is None:
         return None
-    unit = replace(faded_bound.problem_in_frame(problem, side), thickness=1.0)
-    problem = _coarsened(unit, FADED_SEARCH_ELEMENTS)
-    relaxation = _faded_relaxation(problem)
-    if relaxation is None:
-        return None
-    fades = relaxation.search()
-    for case in relaxation.cases:
-        case.reference = case.straight()
-    relaxation.density = None
-    bound = relaxation.evaluate(fades, faded_bound.REFERENCE_UPDATES)
-    while problem.nx < unit.nx and bound is not None:  # mesh by mesh, each from the last one
-        problem = _coarsened(unit, 4 * problem.n_elements)
-        finer = _faded_relaxation(problem)
+    _, current, relaxation, fades = best
+    while current.nx < unit.nx:  # mesh by mesh, each from the last one
+        current = _coarsened(unit, 4 * current.n_elements)
+        finer = _faded_relaxation(current, relaxation.stretch.scaled(2))
         if finer is None:
             return None
-        fades = [replace(f, ramp=min(2 * f.ramp, finer.max_ramp)) for f in fades]
+        fades = [replace(f, ramp=2 * f.ramp, far_ramp=2 * f.far_ramp) for f in fades]
         finer.start_from(relaxation)
         relaxation = finer
-        bound = relaxation.evaluate(fades, REFINED_UPDATES)
-    return None if bound is None else replace(bound, side=side)
+        found = relaxation.evaluate(fades, REFINED_UPDATES)
+        if found is None:
+            return None
+        result = found
+    return result
 
 
 def _coarsened(problem: Problem, limit: int = SEARCH_ELEMENTS) -> Problem:

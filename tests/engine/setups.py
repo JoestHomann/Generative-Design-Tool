@@ -181,3 +181,23 @@ def clamped_panel_on(side: str, budget: float = 0.4) -> Setup:
         {"type": "edge", "edge": opposite, "from_mm": 12.0, "to_mm": 28.0,
          "fx_N": 0.0 if lying else 1000.0, "fy_N": -1000.0 if lying else 0.0}]}]
     return s
+
+
+def bridge(kind: str = "pads", budget: float = 0.5, nx: int = 60, ny: int = 20) -> Setup:
+    """Beam 3:1 loaded in the middle of its top edge. ``kind`` is how it is held:
+    "pads" (clamped feet at both ends of the lower side), "ends" (both ends clamped) or
+    "end and pad" (left end clamped, one foot at the right end of the lower side)."""
+    s = cantilever(nx=nx, ny=ny, width=120.0, height=40.0, budget=budget)
+
+    def foot(x: float) -> dict[str, Any]:
+        return {"x_mm": x, "y_mm": 0.0, "width_mm": 12.0, "height_mm": 0.0, "fix": "xy"}
+
+    def end(x: float) -> dict[str, Any]:
+        return {"x_mm": x, "y_mm": 0.0, "width_mm": 0.0, "height_mm": 40.0, "fix": "xy"}
+
+    s["supports"] = {"pads": [foot(0.0), foot(108.0)], "ends": [end(0.0), end(120.0)],
+                     "end and pad": [end(0.0), foot(108.0)]}[kind]
+    s["load_cases"] = [{"name": "middle", "weight": 1.0, "loads": [
+        {"type": "edge", "edge": "top", "from_mm": 52.0, "to_mm": 68.0,
+         "fx_N": 300.0, "fy_N": -1000.0}]}]
+    return s

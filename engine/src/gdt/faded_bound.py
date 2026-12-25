@@ -1,8 +1,9 @@
-"""Lower bound against every shape when all supports lie on one side of the envelope.
+"""Lower bound against every shape when a stretch of the envelope is free of supports.
 
 With clamped supports the boundary integral behind the translation in shape_bounds.py is not
 known, because the reactions are free. This module lets the translation fade to zero towards
-the supported side, so that the unknown reactions drop out. Frame: the supported side is x = 0,
+the supported side, so that the unknown reactions drop out. Steps 1 to 5 treat supports on one
+side, step 6 all other layouts. Frame: the supported side is x = 0,
 unit elements, E t = 1; H is the height of the envelope.
 
 1. Take kappa(x) with kappa(0) = 0, rising linearly over the first ``ramp`` columns, constant
@@ -35,6 +36,22 @@ unit elements, E t = 1; H is the height of the envelope.
 
        min [...] >= 2 work(u) - max over densities of integral rho w,
        w = (strain(u) - e) : R^-1 : (strain(u) - e).
+
+6. Generalization (ADR 0003). The supports may lie anywhere, as long as some stretch
+   (first, last) of columns is free of them; kappa is zero outside the stretch. Frame: the
+   stretch either reaches the free side x = nx (steps 1 to 5 with the loads inside it), or it
+   ends at further supports. Then kappa also falls to zero towards ``last``, and the force c
+   that the stretch passes on is unknown: with p counted from the lower end of each line, its
+   upper value is c in the first ramp and c plus a known load in the second. So r = p - q has
+   a free end value. An open curve and its copy, rotated by 180 degrees about the middle of
+   its chord, form a closed curve of twice the length and area. Step 3 then holds with H / pi
+   instead of H / (2 pi). The linear terms change to 2 (q - q(H) / 2) instead of 2 q, and
+
+       K = kappa (integral of G x dG along the loads below and above + B x T)
+           - kappa c x (T + B),
+
+   B and T being p's known increments along the lower and upper side. c is the integral of
+   (-sxy, sxx) over any line of the first ramp, which adds a constant prestrain there.
 
 w is a supremum of functions affine in position on each element (strain(u) and e are affine,
 R depends linearly on x), hence convex there, and the trapezoid rule never underestimates its
@@ -116,15 +133,36 @@ def to_frame(raw: dict[str, Any], side: str) -> dict[str, Any]:
                            for lc in raw["load_cases"]]}
 
 
-def supported_side(problem: Problem, fixed_edges: list[tuple[tuple[int, int], tuple[int, int]]]
-                   ) -> str | None:
-    """The one side of the envelope that holds all supports, or None."""
-    nx, ny = problem.nx, problem.ny
-    on = {"left": all(a[0] == b[0] == 0 for a, b in fixed_edges),
-          "right": all(a[0] == b[0] == nx for a, b in fixed_edges),
-          "bottom": all(a[1] == b[1] == 0 for a, b in fixed_edges),
-          "top": all(a[1] == b[1] == ny for a, b in fixed_edges)}
-    return next((s for s in SIDES if on[s]), None)
+@dataclass(frozen=True)
+class Stretch:
+    """Columns first..last of the frame without supports on their upper and lower side."""
+
+    side: str           # the side of the envelope that is on the left in the frame
+    first: int
+    last: int
+    free_end: bool      # the stretch reaches the side opposite to ``side``, which is free
+
+    def scaled(self, factor: int) -> Stretch:
+        return replace(self, first=self.first * factor, last=self.last * factor)
+
+
+def stretches(problem: Problem, fixed_edges: list[tuple[tuple[int, int], tuple[int, int]]]
+              ) -> list[Stretch]:
+    """All support-free stretches along both axes, longest first."""
+    out = []
+    for axis, (near, far) in enumerate((("left", "right"), ("bottom", "top"))):
+        n = (problem.nx, problem.ny)[axis]
+        spans = sorted(sorted((a[axis], b[axis])) for a, b in fixed_edges)
+        if spans[0][0] > 0:
+            out.append(Stretch(far, n - spans[0][0], n, True))
+        reached = spans[0][1]
+        for lo, hi in spans[1:]:
+            if lo > reached:
+                out.append(Stretch(near, reached, lo, False))
+            reached = max(reached, hi)
+        if reached < n:
+            out.append(Stretch(near, reached, n, True))
+    return sorted(out, key=lambda s: s.first - s.last)
 
 
 def _strain_matrix(x: float, y: float) -> FloatArray:
@@ -142,10 +180,15 @@ class Fade:
     kappa: float
     ramp: int      # columns
     alpha: float
+    far_ramp: int = 0   # columns of the second ramp, 0 if the stretch has a free end
 
-    def profile(self, nx: int) -> FloatArray:
-        out: FloatArray = self.kappa * np.minimum(np.arange(nx + 1) / self.ramp, 1.0)
-        return out
+    def profile(self, nx: int, stretch: Stretch) -> FloatArray:
+        x = np.arange(nx + 1)
+        out = np.clip((x - stretch.first) / self.ramp, 0.0, 1.0)
+        if not stretch.free_end:
+            out = np.minimum(out, np.clip((stretch.last - x) / self.far_ramp, 0.0, 1.0))
+        result: FloatArray = self.kappa * out
+        return result
 
 
 @dataclass
@@ -153,14 +196,14 @@ class _Materials:
     """R^-1 at the positions _GRID across every column."""
 
     slope: FloatArray
-    strength: FloatArray            # |kappa'| H / (2 pi) per column
+    strength: FloatArray            # |kappa'| H / (2 pi), or H / pi, per column
     stiffness: list[FloatArray]     # arrays (nx, 3, 3)
 
 
-def _materials(nx: int, ny: int, nu: float, fade: Fade) -> _Materials | None:
-    border = fade.profile(nx)
+def _materials(nx: int, ny: int, nu: float, fade: Fade, stretch: Stretch) -> _Materials | None:
+    border = fade.profile(nx, stretch)
     slope = np.diff(border)
-    strength = np.abs(slope) * ny / (2 * np.pi)
+    strength = np.abs(slope) * ny / (2 * np.pi if stretch.free_end else np.pi)
     out = []
     for x in _GRID:
         v = nu + border[:-1] * (1 - x) + border[1:] * x
@@ -176,11 +219,13 @@ def _materials(nx: int, ny: int, nu: float, fade: Fade) -> _Materials | None:
 
 
 def _prestrain(q: FloatArray, m: _Materials, alpha: float) -> tuple[FloatArray, FloatArray, float]:
-    """e at the lower and upper border of each element, and the constant of step 4 without K."""
+    """e at the lower and upper border of each element, and the constant of step 4 without K.
+    Subtracting q(H) / 2 changes nothing if q has the right end value (steps 4 and 6)."""
     bxx, bxy = np.diff(q[:, :, 1], axis=0), -np.diff(q[:, :, 0], axis=0)
+    middle = q[-1] / 2
     borders = [np.stack([-m.slope * c[:, :, 0] + m.strength * alpha * bxx, np.zeros_like(bxx),
                          -m.slope * c[:, :, 1] + m.strength / alpha * bxy], axis=-1)
-               for c in (q[:-1], q[1:])]
+               for c in (q[:-1] - middle, q[1:] - middle)]
     lo, hi = q[:-1], q[1:]
     swept = lo[:, :, 0] * hi[:, :, 1] - lo[:, :, 1] * hi[:, :, 0]
     constant = float(np.sum(m.slope * swept)
@@ -191,29 +236,32 @@ def _prestrain(q: FloatArray, m: _Materials, alpha: float) -> tuple[FloatArray, 
 class _Case:
     """One load case in the frame: solves for displacements and evaluates its bound terms."""
 
-    def __init__(self, problem: Problem, index: int, total: FloatArray, swept: float):
+    def __init__(self, problem: Problem, index: int, stretch: Stretch, loads: Loads):
         self.problem = problem
         self.nx, self.ny = problem.nx, problem.ny
         self.nu = problem.material.poissons_ratio
         self.weight = problem.load_cases[index].weight
         self.force = problem.load_cases[index].force
-        self.total = total        # total load (Fx, Fy)
-        self.swept = swept        # integral of G x dG over the unsupported sides
+        self.stretch = stretch
+        self.loads = loads
         self.dofs = fem.element_dofs(self.nx, self.ny).reshape(self.ny, self.nx, 8)
         self.model = fem.Model(replace(problem, load_cases=[problem.load_cases[index]]))
-        self.reference = self.straight()
-
-    def straight(self) -> FloatArray:
-        end = np.array([-self.total[1], self.total[0]])
+        # straight lines to the known end value; the search replaces them if it is not known
         t = np.linspace(0.0, 1.0, self.ny + 1)[:, None, None]
-        return np.broadcast_to(t * end, (self.ny + 1, self.nx, 2)).copy()
+        self.initial: FloatArray = np.broadcast_to(t * loads.end, (self.ny + 1, self.nx, 2)).copy()
+        self.reference = self.initial
 
     def prepare(self, fade: Fade) -> bool:
-        m = _materials(self.nx, self.ny, self.nu, fade)
+        m = _materials(self.nx, self.ny, self.nu, fade, self.stretch)
         if m is None:
             return False
         self.fade, self.m = fade, m
         self.lower, self.upper, self.constant = _prestrain(self.reference, m, fade.alpha)
+        if not self.stretch.free_end:
+            ramp = slice(self.stretch.first, self.stretch.first + fade.ramp)
+            for e in (self.lower, self.upper):
+                e[:, ramp, 0] += fade.kappa * self.loads.end[0] / (2 * fade.ramp)
+                e[:, ramp, 2] += fade.kappa * self.loads.end[1] / (2 * fade.ramp)
         self.ke = np.zeros((self.nx, 8, 8))
         self.load = np.zeros((self.ny, self.nx, 8))
         self.self_energy = np.zeros((self.ny, self.nx))
@@ -246,38 +294,49 @@ class _Case:
                 out[:, :, a, b] = np.einsum("rci,cij,rcj->rc", d, self.m.stiffness[a], d)
         return out
 
-    def update_reference(self, density: FloatArray) -> None:
-        """Take q from the stresses of the current relaxed solution."""
+    def field(self, density: FloatArray) -> FloatArray:
+        """The first-order field p of the current relaxed solution."""
         d = self.u[self.dofs] @ _strain_matrix(0.5, 0.5).T - (self.lower + self.upper) / 2
         s = np.einsum("cij,rcj->rci", self.m.stiffness[_CENTRE], d) * density[..., None]
         q = np.zeros((self.ny + 1, self.nx, 2))
         q[1:, :, 0], q[1:, :, 1] = -np.cumsum(s[..., 2], axis=0), np.cumsum(s[..., 0], axis=0)
-        end = np.array([-self.total[1], self.total[0]])
-        q += np.linspace(0.0, 1.0, self.ny + 1)[:, None, None] * (end - q[-1])
-        q[-1] = end
-        self.reference = q
+        if self.stretch.free_end:
+            end = self.loads.end
+            q += np.linspace(0.0, 1.0, self.ny + 1)[:, None, None] * (end - q[-1])
+            q[-1] = end
+        return q
+
+
+@dataclass
+class Loads:
+    """What the loads inside the stretch contribute (step 6)."""
+
+    end: FloatArray      # free end: known value of p at the upper end; otherwise T + B
+    swept: float         # K / kappa without the part that depends on c
+    max_ramp: int        # columns without loads behind ``first``
+    max_far_ramp: int    # and before ``last``
 
 
 @dataclass
 class FadedBound:
     value: float                      # times E t
-    side: str
+    stretch: Stretch
     fades: list[Fade]
     level: float
     displacements: list[FloatArray]   # in the frame, times E t
-    references: list[FloatArray]      # (ny + 1, ramp, 2) in the frame
+    references: list[FloatArray]      # (ny + 1, columns of the ramps, 2) in the frame
 
 
 class Relaxation:
     """The faded relaxation of a whole problem in its frame."""
 
-    def __init__(self, problem: Problem, totals: list[FloatArray], swept: list[float],
-                 work: Any, max_ramp: int):
+    def __init__(self, problem: Problem, stretch: Stretch, loads: list[Loads], work: Any):
         self.problem = problem
-        self.max_ramp = max_ramp
+        self.stretch = stretch
         self.density: FloatArray | None = None   # the relaxed solution to start from
+        self.step = 1.0              # of the references towards the relaxed solution
         self.work = work             # (case index, displacement) -> external work
-        self.cases = [_Case(problem, k, totals[k], swept[k]) for k in range(len(totals))]
+        self.cases = [_Case(problem, k, stretch, own) for k, own in enumerate(loads)]
         shape = (problem.ny, problem.nx)
         label = topology.components(~problem.keep_out, problem.nx, problem.ny)
         forces = [lc.force for lc in problem.load_cases]
@@ -296,6 +355,7 @@ class Relaxation:
         size, so that few steps are left on this mesh."""
         if coarse.density is not None:
             self.density = np.repeat(np.repeat(coarse.density, 2, axis=0), 2, axis=1)
+        self.step = coarse.step
         for mine, theirs in zip(self.cases, coarse.cases):
             q = np.repeat(theirs.reference, 2, axis=1)
             mine.reference = np.empty((mine.ny + 1, mine.nx, 2))
@@ -303,18 +363,29 @@ class Relaxation:
             mine.reference[1::2] = (q[:-1] + q[1:]) / 2
 
     def evaluate(self, fades: list[Fade], updates: int) -> FadedBound | None:
+        """The best bound found in ``updates`` steps of the references q.
+
+        The bound is concave in q, and its gradient vanishes where q equals the first-order
+        field of the relaxed solution. A full step to that field can overshoot, above all for
+        the section force c, so a step that does not help is taken back and halved."""
         best: FadedBound | None = None
         density = self.density
+        base = target = [c.reference for c in self.cases]
         for _ in range(updates):
             if not all(c.prepare(f) for c, f in zip(self.cases, fades)):
                 return None
             density = self._optimize(density)
             bound = self._bound(fades)
             if best is None or bound.value > best.value:
-                best = bound
-            for c in self.cases:
-                c.update_reference(density)
-            self.density = density
+                best, self.density = bound, density
+                base = [c.reference for c in self.cases]
+                target = [c.field(density) for c in self.cases]
+            else:
+                self.step /= 2
+            for c, b, t in zip(self.cases, base, target):
+                c.reference = b + self.step * (t - b)
+        for c, b in zip(self.cases, base):
+            c.reference = b
         return best
 
     def _optimize(self, density: FloatArray | None) -> FloatArray:
@@ -345,7 +416,7 @@ class Relaxation:
 
     def _bound(self, fades: list[Fade]) -> FadedBound:
         samples = np.sum([c.weight * c.samples() for c in self.cases], axis=0)
-        known = sum(c.weight * (2 * self.work(k, c.u) + c.constant + f.kappa * c.swept)
+        known = sum(c.weight * (2 * self.work(k, c.u) + c.constant + f.kappa * c.loads.swept)
                     for k, (c, f) in enumerate(zip(self.cases, fades)))
         solid = float(np.sum(samples[self.preserved] * _WEIGHTS))
         candidates = samples[self.usable]
@@ -357,17 +428,44 @@ class Relaxation:
         found = minimize_scalar(spent, bounds=(0.0, top), method="bounded",
                                 options={"xatol": 1e-9 * top})
         level = min((0.0, float(found.x)), key=spent)
-        return FadedBound(float(known) - solid - spent(level), "left", list(fades), level,
+        return FadedBound(float(known) - solid - spent(level), self.stretch, list(fades), level,
                           [c.u.copy() for c in self.cases],
-                          [c.reference[:, :f.ramp].copy() for c, f in zip(self.cases, fades)])
+                          [c.reference[:, self._ramp_columns(f)].copy()
+                           for c, f in zip(self.cases, fades)])
+
+    def _ramp_columns(self, f: Fade) -> NDArray[np.int64]:
+        s = self.stretch
+        return np.concatenate([np.arange(s.first, s.first + f.ramp),
+                               np.arange(s.last - f.far_ramp, s.last)])
+
+    def fade(self, k: int, kappa: float, ramp: float, alpha: float) -> Fade:
+        """A translation for load case k with ramps as close to ``ramp`` as the loads allow."""
+        loads, length = self.cases[k].loads, self.stretch.last - self.stretch.first
+        first = max(2, min(round(ramp), loads.max_ramp))
+        if self.stretch.free_end:
+            return Fade(kappa, first, alpha)
+        far = max(2, min(round(ramp), loads.max_far_ramp))
+        if first + far > length:
+            first = min(first, max(length // 2, length - far))
+            far = length - first
+        return Fade(kappa, first, alpha, far)
+
+    def restart(self) -> None:
+        """Forget what earlier evaluations found."""
+        self.density, self.step = None, 1.0
+        for c in self.cases:
+            c.reference = c.initial
 
     def search(self) -> list[Fade]:
         """Good translations per load case, found by trial."""
         nu, ny = self.problem.material.poissons_ratio, self.problem.ny
-        none = Fade(0.0, 1, 1.0)
+        none = Fade(0.0, 1, 1.0, 0 if self.stretch.free_end else 1)
         chosen = [none] * len(self.cases)
         start = self.evaluate(chosen, 1)
         best = start.value if start else -np.inf
+        if not self.stretch.free_end and self.density is not None:
+            for c in self.cases:
+                c.initial = c.field(self.density)  # of the plain relaxation
         for k in range(len(self.cases)):
             for sign in (1.0, -1.0):
                 share = FIRST_KAPPA_SHARE * (1 - nu if sign > 0 else 1 + nu) * sign
@@ -375,11 +473,9 @@ class Relaxation:
                 for kappa in (share, 0.6 * share):
                     for ramp in RAMPS:
                         for alpha in ALPHAS:
-                            columns = max(2, min(round(ramp * ny), self.max_ramp))
                             trial = list(chosen)
-                            trial[k] = Fade(kappa, columns, alpha)
-                            self.cases[k].reference = self.cases[k].straight()
-                            self.density = None
+                            trial[k] = self.fade(k, kappa, ramp * ny, alpha)
+                            self.restart()
                             bound = self.evaluate(trial, 2)
                             if bound is not None and bound.value > best:
                                 best, chosen, improved = bound.value, trial, True
@@ -393,14 +489,13 @@ class Relaxation:
         ny = self.problem.ny
 
         def trial(z: FloatArray) -> list[Fade]:
-            columns = max(2, min(round(z[1] * ny), self.max_ramp))
-            return chosen[:k] + [Fade(float(z[0]), columns, float(z[2]))] + chosen[k + 1:]
+            return (chosen[:k] + [self.fade(k, float(z[0]), z[1] * ny, float(z[2]))]
+                    + chosen[k + 1:])
 
         def loss(z: FloatArray) -> float:
             if z[1] <= 0 or z[2] <= 0:
                 return float("inf")
-            self.cases[k].reference = self.cases[k].straight()
-            self.density = None
+            self.restart()
             bound = self.evaluate(trial(z), REFERENCE_UPDATES)
             return float("inf") if bound is None else -bound.value
 
