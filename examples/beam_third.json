@@ -6,14 +6,14 @@
     "thickness_mm": 4.0
   },
   "mesh": {
-    "nx": 960,
-    "ny": 320
+    "nx": 1920,
+    "ny": 640
   },
   "material": {
     "id": "al-7075-t6"
   },
   "material_budget": 0.3,
-  "min_member_size_mm": 2.0,
+  "min_member_size_mm": 1.0,
   "supports": [
     {
       "x_mm": 0.0,

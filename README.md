@@ -30,7 +30,7 @@ gdt-check runs/beam/certificate.json --materials data/materials.json
 
 `gdt-check` reads only the certificate (plus, optionally, the material library to verify the material values). It shares no code with the engine, and it exits with code 0 only if every claim is confirmed.
 
-The certificate makes two claims. The main one holds against **every shape** in the envelope. It needs edge loads instead of point loads, and supports that have a length on the envelope's boundary; it is tightest with one roller in x and one in y, with all supports on one side, or with a long stretch free of supports (see `examples/beam.json` with 70 % material, `examples/bridge.json` with 50 % and `examples/beam_half.json` and `examples/clamped_half.json` with 50 %: gap below 5 %; the last two take several minutes, and the clamped one needs about 6 GB of memory). The weaker one compares the design only with on/off patterns of its mesh and works for every setup (`examples/bracket.json`).
+The certificate makes two claims. The main one holds against **every shape** in the envelope. It needs edge loads instead of point loads, and supports that have a length on the envelope's boundary; it is tightest with one roller in x and one in y, with all supports on one side, or with a long stretch free of supports (see `examples/beam.json` with 70 % material, `examples/bridge.json` with 50 % and `examples/beam_half.json` and `examples/clamped_half.json` with 50 %: gap below 5 %; the last two take several minutes, and the clamped one needs about 6 GB of memory. `examples/beam_half_12mm.json` keeps members of at least 12 mm at 4.7 %. `examples/beam_third.json` with 30 % reaches 4.96 % in about 25 minutes). With several load cases the gap is still about 9 % (`examples/clamped_two_loads.json`, `examples/bridge_two_loads.json`). The weaker one compares the design only with on/off patterns of its mesh and works for every setup (`examples/bracket.json`).
 
 ## Setup file
 
@@ -42,7 +42,7 @@ JSON, units mm / N / MPa. Origin bottom-left, y up. See [`examples/bracket.json`
 | `mesh` | `nx`, `ny` (elements must be square) |
 | `material` | `{"id": "ti-6al-4v"}` from the library, optional `"allowable": {"product_form": "sheet", "basis": "B"}`; or `{"custom": {"name", "youngs_modulus_GPa", "poissons_ratio", "density_kg_m3", "yield_MPa"?, "ultimate_MPa"?}}` |
 | `material_budget` | Maximum volume fraction (0, 1] |
-| `min_member_size_mm` | Filter radius of the optimizer |
+| `min_member_size_mm` | Smallest width of members. It is kept if it spans at least 3 elements; the report states how much material is thinner |
 | `preserved_regions` | Rectangles that must stay solid (connections) |
 | `keep_out_regions` | Rectangles or circles that must stay empty |
 | `supports` | Rectangles (zero width/height for lines or points); `fix`: `x`, `y` or `xy`. Nodes that touch only keep-out space are not supported; a support entirely inside keep-out regions is an error |

@@ -23,12 +23,14 @@ bound at x and tends to the relaxed optimum as x converges.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
 
 from . import fem, topology
+from .fem import prolonged
+from .filling import fill
 from .setup import Problem, coarser
 
 FloatArray = NDArray[np.float64]
@@ -37,6 +39,7 @@ X_MIN = 1e-6
 MOVE = 0.5
 MAX_ITERATIONS = 400
 REL_TOL = 1e-3
+SOLVE_ELEMENTS = 1_000_000  # larger meshes take over the displacements of a coarser one
 DIRECT_ELEMENTS = 20_000  # larger meshes start from the solution on a coarser one
 
 
@@ -47,6 +50,8 @@ class LowerBound:
     relaxed_compliance: float
     iterations: int
     max_relative_residual: float
+    displacements: list[FloatArray]          # the fields that give the bound
+    taken_over: bool = False                  # they do not solve this mesh's equations
 
 
 def bound_from_energy(problem: Problem, work: float, energy: FloatArray) -> float:
@@ -56,7 +61,21 @@ def bound_from_energy(problem: Problem, work: float, energy: FloatArray) -> floa
     return float(work - a[problem.preserved].sum() - top.sum())
 
 
+def _taken_over(problem: Problem, model: fem.Model, coarse: Problem) -> LowerBound:
+    """Any displacements give a bound, so use those of the mesh with doubled element size."""
+    found = lower_bound(coarse, fem.Model(coarse))
+    fields = [prolonged(u, coarse.nx, coarse.ny) for u in found.displacements]
+    work = 2 * float(sum(w * f @ u for w, f, u in zip(model.weights, model.forces, fields)))
+    energy = model.element_energy(fem.Solution(fields, 0.0))
+    value = bound_from_energy(problem, work, energy)
+    return replace(found, value=value, displacements=fields, taken_over=True)
+
+
 def lower_bound(problem: Problem, model: fem.Model) -> LowerBound:
+    if problem.n_elements > SOLVE_ELEMENTS:
+        half = coarser(problem)
+        if half is not None:
+            return _taken_over(problem, model, half)
     e0 = problem.material.youngs_modulus_MPa
     n = problem.n_elements
     usable = ~problem.keep_out
@@ -83,7 +102,7 @@ def lower_bound(problem: Problem, model: fem.Model) -> LowerBound:
             fine = np.repeat(np.repeat(start.reshape(coarse.ny, coarse.nx), 2, axis=0), 2, axis=1)
             x[free] = np.clip(fine.ravel()[free], X_MIN, 1.0)
 
-    best = LowerBound(-np.inf, x.copy(), np.inf, 0, 0.0)
+    best = LowerBound(-np.inf, x.copy(), np.inf, 0, 0.0, [])
     for it in range(1, MAX_ITERATIONS + 1):
         sol = model.solve(x * e0)
         compliance = model.compliance(sol)
@@ -92,22 +111,14 @@ def lower_bound(problem: Problem, model: fem.Model) -> LowerBound:
                                                            sol.displacements)))
         lb = bound_from_energy(problem, work, energy)
         if lb > best.value:
-            best = LowerBound(lb, x.copy(), compliance, it, sol.max_relative_residual)
+            best = LowerBound(lb, x.copy(), compliance, it, sol.max_relative_residual,
+                              sol.displacements)
         if not free.any() or (compliance - best.value) <= REL_TOL * abs(best.value):
             break
         # Optimality Criteria step for the convex problem (dc/dx_e = -E0 * energy_e)
         dc = np.maximum(e0 * energy[free], 1e-300)
-        lo, hi = 0.0, float(dc.max()) * 1e6
         xf = x[free]
-        new = xf
-        while (hi - lo) / (hi + lo + 1e-300) > 1e-9:
-            lam = 0.5 * (lo + hi)
-            cand = np.clip(xf * np.sqrt(dc / lam), np.maximum(X_MIN, xf - MOVE),
-                           np.minimum(1.0, xf + MOVE))
-            if cand.sum() > room:
-                lo = lam
-            else:
-                hi, new = lam, cand
+        new = fill(xf * np.sqrt(dc), np.maximum(X_MIN, xf - MOVE), np.minimum(1.0, xf + MOVE), room)
         x = x.copy()
         x[free] = new
     best.iterations = it

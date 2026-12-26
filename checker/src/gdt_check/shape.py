@@ -35,6 +35,7 @@ BArr = NDArray[np.bool_]
 STRESS_TOL = 1e-6   # admissible violation relative to the largest stress
 CLAIM_TOL = 1e-6    # agreement of claimed and recomputed numbers
 MIN_MARGIN = 1e-7
+BLOCK = 100_000      # elements handled at once
 POINTS = 5          # samples per direction for the convex integrand
 
 Edge = tuple[tuple[int, int], tuple[int, int]]
@@ -44,8 +45,10 @@ class ProofError(Exception):
     pass
 
 
-def _decode(data: str, size: int) -> FArr:
-    x = np.frombuffer(zlib.decompress(base64.b64decode(data)), dtype="<f8").astype(np.float64)
+def decode(data: str, size: int) -> FArr:
+    """Numbers stored with all first bytes together, then all second bytes and so on."""
+    planes = np.frombuffer(zlib.decompress(base64.b64decode(data)), dtype=np.uint8)
+    x = np.frombuffer(planes.reshape(8, -1).T.tobytes(), dtype="<f8").astype(np.float64)
     if x.size != size or not np.all(np.isfinite(x)):
         raise ProofError("a field has the wrong length or invalid values")
     return x
@@ -160,29 +163,32 @@ def _load_at(entry: tuple[FArr, bool, bool], axis: int, t: FArr) -> FArr:
 
 
 def _check_equilibrium(field: _Field, solid: BArr, held: dict[Edge, str],
-                       loads: dict[Edge, tuple[FArr, bool, bool]], nx: int, ny: int) -> float:
-    """Largest violation of stress-free voids and of the prescribed tractions, relative to
-    the largest stress in the part."""
+                       loads: dict[Edge, tuple[FArr, bool, bool]], nx: int, ny: int,
+                       start: int) -> tuple[float, float]:
+    """For some rows of elements from row ``start``: the largest violation of stress-free voids
+    and of the prescribed tractions, and the largest stress."""
     t = np.array([0.0, 0.21, 0.5, 0.83, 1.0])
     inside = np.stack(field.stress(t, t))
     largest = float(np.abs(inside).max())
     worst = float(np.abs(inside[:, ~solid]).max(initial=0.0))
     ends = np.array([0.0, 1.0])
-    vertical, horizontal = field.stress(ends, t), field.stress(t, ends)
-    for j in range(ny):
+    vertical = field.stress(ends, t)
+    for j in range(solid.shape[0]):
         for i, side in ((0, 0), (nx - 1, 1)):
             n = 2 * side - 1
             traction = n * np.stack([vertical[0][j, i, side], vertical[2][j, i, side]], axis=1)
-            edge: Edge = ((side * nx, j), (side * nx, j + 1))
+            edge: Edge = ((side * nx, start + j), (side * nx, start + j + 1))
             worst = max(worst, _violation(traction, edge, 1, held, loads, t))
-    for i in range(nx):
-        for j, side in ((0, 0), (ny - 1, 1)):
-            n = 2 * side - 1
-            traction = n * np.stack([horizontal[2][j, i, :, side], horizontal[1][j, i, :, side]],
-                                    axis=1)
+    for j, side in ((0, 0), (ny - 1, 1)):
+        if not start <= j < start + solid.shape[0]:
+            continue
+        horizontal = [x[j - start] for x in field.stress(t, ends)]
+        n = 2 * side - 1
+        for i in range(nx):
+            traction = n * np.stack([horizontal[2][i, :, side], horizontal[1][i, :, side]], axis=1)
             edge = ((i, side * ny), (i + 1, side * ny))
             worst = max(worst, _violation(traction, edge, 0, held, loads, t))
-    return worst / largest if largest > 0 else 0.0
+    return worst, largest
 
 
 def _violation(traction: FArr, edge: Edge, axis: int, held: dict[Edge, str],
@@ -205,20 +211,6 @@ def _determinate(held: dict[Edge, str]) -> bool:
         if len(steps) != 1 or any(edges[k][1] != edges[k + 1][0] for k in range(len(edges) - 1)):
             return False
     return True
-
-
-def _density(u: FArr, nx: int, ny: int, p: float, grid: FArr) -> FArr:
-    """Twice the strain energy density for E t = 1, shape (ny, nx, points, points)."""
-    d = u.reshape(ny + 1, nx + 1, 2)
-    a, b, c, e = d[:-1, :-1], d[:-1, 1:], d[1:, :-1], d[1:, 1:]
-    y = grid[None, None, None, :, None]
-    x = grid[None, None, :, None, None]
-    dx = (b - a)[:, :, None, None] * (1 - y) + (e - c)[:, :, None, None] * y
-    dy = (c - a)[:, :, None, None] * (1 - x) + (e - b)[:, :, None, None] * x
-    exx, eyy, gxy = np.broadcast_arrays(dx[..., 0], dy[..., 1], dx[..., 1] + dy[..., 0])
-    # plane stress split into dilatation and deviator
-    out: FArr = (exx + eyy) ** 2 / (2 * (1 - p)) + ((exx - eyy) ** 2 + gxy**2) / (2 * (1 + p))
-    return out
 
 
 def _to_frame(setup: dict[str, Any], masks: list[BArr], side: str
@@ -269,214 +261,287 @@ def _to_frame(setup: dict[str, Any], masks: list[BArr], side: str
     return out, turned
 
 
-def _swept(loads: dict[Edge, tuple[FArr, bool, bool]], nx: int, ny: int
-           ) -> tuple[FArr, float]:
-    """Total load and the integral of G x dG along bottom, right and top (counter-clockwise),
-    G being the load accumulated since the lower left corner."""
-    path = ([(((i, 0), (i + 1, 0)), 0, 1) for i in range(nx)]
-            + [(((nx, j), (nx, j + 1)), 1, 1) for j in range(ny)]
-            + [(((i, ny), (i + 1, ny)), 0, -1) for i in range(nx - 1, -1, -1)])
-    t, w = np.polynomial.legendre.leggauss(6)
-    t, w = (t + 1) / 2, w / 2
-    g, area = np.zeros(2), 0.0
-    for edge, axis, direction in path:
-        if edge not in loads:
-            continue
-        for x, wx in zip(t, w):
-            # accumulated load at x: integrate the density from the start of the edge
-            inner = x * t if direction > 0 else 1 - x * t
-            before = g + x * (w @ _load_at(loads[edge], axis, inner))
-            here = _load_at(loads[edge], axis, np.array([x if direction > 0 else 1 - x]))[0]
-            area += wx * float(before[0] * here[1] - before[1] * here[0])
-        g = g + w @ _load_at(loads[edge], axis, t)
-    return g, area
+def _gradient(dofs: FArr, nx: int, ny: int, side: str) -> FArr:
+    """Nodal dofs (phi, phi_x, phi_y, phi_xy) in the frame that has ``side`` on the left."""
+    swap, mirror = side in ("bottom", "top"), side in ("right", "top")
+    d = dofs.reshape(ny + 1, nx + 1, 4)
+    if swap:
+        d = d.transpose(1, 0, 2)[:, :, [0, 2, 1, 3]]
+    if mirror:
+        d = d[:, ::-1] * np.array([1.0, -1.0, 1.0, -1.0])
+    return d
 
 
-def _faded_lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, keep_out: BArr,
-                 nu: float) -> tuple[float, float]:
-    """Lower bound times E t from a translation k(x) that fades out towards the supports, and
-    the largest support motion. k is zero outside the columns first..last, which are free of
-    supports. They end at the free side opposite to the stated one, or at further supports.
+class _Identity:
+    """For all load cases together let P be the stacked gradients of the functions phi, and
+    Q(x, y) = P(x, y) - P(x, 0). With X = dP/dx, Y = dP/dy and an antisymmetric matrix W(x),
+    all stress fields that carry the loads satisfy
 
-    For every column with translation k(x) and slope k', any shape satisfies
+        integral X^T W Y = known - 1/2 integral Q^T W' Y.
 
-        compliance * E t >= K + sum over columns of [ swept area of q * k' - M(b) ]
+    ``known`` follows from the loads alone, or from the loads and the forces c that the first
+    columns pass on. So it can be read off any admissible fields; here those that prove the
+    upper bound are used, and no separate account of loads and reactions is needed."""
+
+    def __init__(self, fields: list[FArr], w: FArr):
+        ny, nx = fields[0].shape[0] - 1, fields[0].shape[1] - 1
+        t, weight = np.polynomial.legendre.leggauss(5)
+        t, weight = (t + 1) / 2, weight / 2
+        value, first, second = _cubic(t)
+        at_zero = _cubic(np.array([0.0]))
+        slope = np.diff(w, axis=0)
+        here = w[:-1, None] + slope[:, None] * t[None, :, None, None]
+        # P at the nodes of the lower and upper side
+        self.lower = np.concatenate([d[0][:, 1:3] for d in fields], axis=1)
+        self.upper = np.concatenate([d[-1][:, 1:3] for d in fields], axis=1)
+
+        def row(d: FArr, j: int) -> FArr:
+            """[element, a, b]: value or slope at either end, in x (a) and y (b)."""
+            c = np.empty((nx, 4, 4))
+            for i in (0, 1):
+                for k in (0, 1):
+                    corner = d[j + k, i:nx + i]
+                    c[:, 2 * i, 2 * k], c[:, 2 * i + 1, 2 * k] = corner[:, 0], corner[:, 1]
+                    c[:, 2 * i, 2 * k + 1], c[:, 2 * i + 1, 2 * k + 1] = corner[:, 2], corner[:, 3]
+            return c
+
+        base = []
+        for d in fields:
+            bottom = row(d, 0)
+            base.append(np.stack([np.einsum("gab,xa,b->gx", bottom, first, at_zero[0][0]),
+                                  np.einsum("gab,xa,b->gx", bottom, value, at_zero[1][0])], 2))
+        self.total = 0.0
+        for j in range(ny):
+            across, up, inside = [], [], []
+            for d, start in zip(fields, base):
+                e = row(d, j)
+                # an affine part has no stress; without it, large holes cause no cancellation
+                g0, g1, g2 = e[:, 0, 0].copy(), e[:, 1, 0].copy(), e[:, 0, 1].copy()
+                for i in (0, 1):
+                    for k in (0, 1):
+                        e[:, 2 * i, 2 * k] -= g0 + i * g1 + k * g2
+                        e[:, 2 * i + 1, 2 * k] -= g1
+                        e[:, 2 * i, 2 * k + 1] -= g2
+                syy = np.einsum("gab,xa,yb->gxy", e, second, value)
+                sxx = np.einsum("gab,xa,yb->gxy", e, value, second)
+                mixed = np.einsum("gab,xa,yb->gxy", e, first, first)
+                shift = np.stack([g1, g2], axis=1)[:, None] - start
+                across += [syy, mixed]
+                up += [mixed, sxx]
+                inside += [np.einsum("gab,xa,yb->gxy", e, first, value) + shift[..., 0, None],
+                           np.einsum("gab,xa,yb->gxy", e, value, first) + shift[..., 1, None]]
+            x_, y_, q_ = np.stack(across, 3), np.stack(up, 3), np.stack(inside, 3)
+            self.total += float(np.einsum("gxyi,gxij,gxyj,x,y->", x_, here, y_, weight, weight,
+                                          optimize=True))
+            self.total += 0.5 * float(np.einsum("gxyi,gij,gxyj,x,y->", q_, slope, y_, weight,
+                                                weight, optimize=True))
+
+
+def _translation(proof: dict[str, Any], nx: int, cases: int) -> FArr:
+    """W at the column borders, from its entries above the diagonal, row by row."""
+    upper = np.triu_indices(2 * cases, 1)
+    entries = decode(proof["translation"], (nx + 1) * upper[0].size).reshape(nx + 1, -1)
+    w = np.zeros((nx + 1, 2 * cases, 2 * cases))
+    w[:, upper[0], upper[1]] = entries
+    return w - w.transpose(0, 2, 1)
+
+
+def _strains(u: FArr, x: float, y: float) -> FArr:
+    """(exx, eyy, gxy) of one load case per element, from nodal rows of u."""
+    ll, lr, ul, ur = u[:-1, :-1], u[:-1, 1:], u[1:, :-1], u[1:, 1:]
+    dx = (lr - ll) * (1 - y) + (ur - ul) * y
+    dy = (ul - ll) * (1 - x) + (ur - lr) * x
+    return np.stack([dx[..., 0], dy[..., 1], dx[..., 1] + dy[..., 0]], axis=-1)
+
+
+def _lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, keep_out: BArr,
+           nu: float) -> tuple[float, float]:
+    """Lower bound times E t from a translation W(x), and the largest support motion.
+
+    W is linear on every column and constant beside loads and supports. Either the supports are
+    statically determinate rollers, or W is zero outside the columns first..last, which are
+    free of supports. They end at the free side opposite to the stated one, or at further
+    supports. Every shape satisfies
+
+        compliance * E t >= known + 1/2 integral q^T W' q' - integral q'^T S q'
                             + 2 work(u) - (volume term of w),
 
-    with w = sup over s of 2 s : (strain(u) - e) - R(s). See ADR 0002 and,
-    for a stretch between supports, ADR 0003 for the derivation."""
+    with S = (H / 2 pi, or H / pi) |W'| / 2, R = weighted plane-stress form - X^T W Y - Y^T S Y
+    and w = (strain(u) - e)^T R^-1 (strain(u) - e). See ADR 0002 to 0007."""
     side = proof["left_side"]
     if side not in ("left", "right", "bottom", "top"):
         raise ProofError("unknown side")
+    ny, nx = preserved.shape
+    fields = [_gradient(decode(a, 4 * (nx + 1) * (ny + 1)), nx, ny, side) for a in proof["airy"]]
     setup, (preserved, keep_out) = _to_frame(setup, [preserved, keep_out], side)
     ny, nx = preserved.shape
     h = float(setup["envelope"]["width_mm"]) / nx
     held = _supports(setup, nx, ny, h)
-    first, last, open_end = int(proof["first_column"]), int(proof["last_column"]), proof["free_end"]
-    if not 0 <= first < last <= nx or not isinstance(open_end, bool) or (open_end and last != nx):
+    count = len(fields)
+    w = _translation(proof, nx, count)
+    scales = np.array(proof["scales"], dtype=float)
+    if scales.shape != (2 * count,) or not (np.isfinite(scales).all() and scales.min() > 0):
+        raise ProofError("invalid scales")
+    first, last = int(proof["first_column"]), int(proof["last_column"])
+    open_end, rollers = proof["free_end"], proof["rollers"]
+    if not (isinstance(open_end, bool) and isinstance(rollers, bool) and 0 <= first < last <= nx
+            and (last == nx or not open_end)):
         raise ProofError("invalid stretch")
-    for a, b in held:
-        if max(a[0], b[0]) > first and (open_end or min(a[0], b[0]) < last):
-            raise ProofError("a support lies inside the stretch")
-    constant = 2 * np.pi if open_end else np.pi  # closed or open curves on each line
+    if rollers:
+        if not (_determinate(held) and open_end and first == 0):
+            raise ProofError("the supports are not statically determinate rollers")
+        for a in range(count):
+            for b in range(count):
+                if a != b and w[:, 2 * a:2 * a + 2, 2 * b:2 * b + 2].any():
+                    raise ProofError("coupled load cases on rollers are not covered")
+    elif w.any():
+        for a_, b_ in held:
+            if max(a_[0], b_[0]) > first and (open_end or min(a_[0], b_[0]) < last):
+                raise ProofError("a support lies inside the stretch")
+        if w[:first + 1].any() or (not open_end and w[last:].any()):
+            raise ProofError("the translation does not vanish at the supports")
+    slope = np.diff(w, axis=0)
+    all_loads = [_loads(case, nx, ny, h) for case in setup["load_cases"]]
+    blocked = np.zeros(nx, dtype=bool)
+    for a_, b_ in [*held, *(edge for loads in all_loads for edge in loads)]:
+        if a_[1] == b_[1]:
+            blocked[a_[0]] = True
+    if slope[blocked].any():
+        raise ProofError("the translation varies beside a load or support")
+    varies = slope.any(axis=(1, 2))
+
+    identity = _Identity(fields, w)
+    del fields
+    full = np.zeros((ny + 1, nx, 2 * count))
+    full[:, varies] = decode(proof["reference"], (ny + 1) * int(varies.sum()) * 2 * count
+                             ).reshape(ny + 1, -1, 2 * count)
+    size = np.abs(full).max(initial=1e-300)
+    if np.abs(full[0]).max() > 1e-9 * size:
+        raise ProofError("the reference field does not start at zero")
+    # Y = dP/dy of one case from (sxx, syy, sxy); X likewise
+    up = np.kron(np.eye(count), [[0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
+    across = np.kron(np.eye(count), [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])
+    known = identity.total
+    extra = np.zeros((nx, 3 * count))
+    gain = identity.upper[:-1] - identity.lower[:-1]   # Q at the upper end of each line
+    if open_end:
+        if np.abs((full[-1] - gain)[varies]).max(initial=0.0) > 1e-7 * size:
+            raise ProofError("the reference field has wrong end values")
+    else:
+        inside = np.flatnonzero(blocked[first:last])
+        lines = int(inside[0]) if inside.size else last - first
+        below = identity.lower[:-1] - identity.lower[first]
+        rise = np.diff(identity.upper, axis=0)[first:last]
+        passed = np.einsum("cij,cj->i", (w[:-1] + w[1:])[first:last] / 2, rise)
+        # terms linear in the unknown forces: move them from ``known`` to the prestrain
+        known += 0.5 * float(np.einsum("ci,cij,cj->", below, slope, gain) + gain[first] @ passed)
+        extra = np.einsum("cij,cj,ia->ca", slope, below, up) / 4
+        extra[first:first + lines] -= passed @ up / (4 * lines)
+
+    # |W'| with the scales, by the eigenvalues of -Z^2
+    root = np.sqrt(scales)
+    z = slope / np.outer(root, root)
+    values, vectors = np.linalg.eigh(np.einsum("cki,ckj->cij", z, z))
+    absolute = np.einsum("cik,ck,cjk->cij", vectors, np.sqrt(np.maximum(values, 0.0)), vectors)
+    strength = ny / (4 * np.pi if open_end else 2 * np.pi) * absolute * np.outer(root, root)
+    strength[~varies] = 0.0
+
+    importance = [float(case["weight"]) for case in setup["load_cases"]]
+    plain = np.kron(np.diag(importance), [[1, -nu, 0], [-nu, 1, 0], [0, 0, 2 * (1 + nu)]])
     grid = np.linspace(0.0, 1.0, POINTS)
     tw = np.full(POINTS, 1.0 / (POINTS - 1))
     tw[[0, -1]] /= 2
     trapezoid = np.outer(tw, tw)
-    density = np.zeros((ny, nx, POINTS, POINTS))
+    flexibility = []
+    for x in grid:
+        form = across.T @ (w[:-1] * (1 - x) + w[1:] * x) @ up
+        r = plain - (form + form.transpose(0, 2, 1)) / 2 - up.T @ strength @ up
+        if np.linalg.eigvalsh(r).min() <= 0:
+            raise ProofError("the translated energy is not convex")
+        flexibility.append(np.linalg.inv(r))
+
     gauss, gw = np.polynomial.legendre.leggauss(5)
     gauss, gw = (gauss + 1) / 2, gw / 2
-    total = motion = 0.0
-    for claim, case in zip(proof["load_cases"], setup["load_cases"]):
-        weight, kappa = float(case["weight"]), float(claim["kappa"])
-        alpha, ramp = float(claim["alpha"]), int(claim["ramp_columns"])
-        far = int(claim["far_ramp_columns"])
-        loads = _loads(case, nx, ny, h)
-        if not (1 <= ramp and ramp + far <= last - first and (far == 0 if open_end else far >= 1)
-                and alpha > 0 and -1 < nu < 1):
-            raise ProofError("invalid translation")
-        slope = np.zeros(nx)
-        slope[first:first + ramp] = kappa / ramp
-        slope[last - far:last] = -kappa / max(far, 1)
-        if any(a[1] == b[1] and slope[a[0]] != 0 for a, b in loads):
-            raise ProofError("a load acts beside a ramp")
-        inside = {(a, b): entry for (a, b), entry in loads.items()
-                  if max(a[0], b[0]) > first and (open_end or min(a[0], b[0]) < last)}
-        columns = np.r_[first:first + ramp, last - far:last]
-        full = np.zeros((ny + 1, nx, 2))
-        full[:, columns] = _decode(claim["reference"], 2 * (ny + 1) * columns.size).reshape(
-            ny + 1, columns.size, 2)
-        size = np.abs(full).max()
-        if np.abs(full[0]).max() > 1e-9 * size:
-            raise ProofError("the reference field does not start at zero")
-        passed = np.zeros(2)  # factor of the integrals of (sxx, sxy) over a line of the first ramp
-        if open_end:
-            force, swept = _swept(inside, nx, ny)
-            end = np.array([-force[1], force[0]])
-            if np.abs(full[-1][columns] - end).max() > 1e-9 * np.abs(end).max():
-                raise ProofError("the reference field has wrong end values")
-        else:
-            low, swept_low = _swept({e: v for e, v in inside.items() if e[0][1] == 0}, nx, ny)
-            up, swept_up = _swept({e: v for e, v in inside.items() if e[0][1] != 0}, nx, ny)
-            # p = grad(Airy) gains `below` along the lower side and `above` along the upper side
-            below, above = np.array([-low[1], low[0]]), np.array([up[1], -up[0]])
-            swept = swept_low + swept_up + float(below[0] * above[1] - below[1] * above[0])
-            passed = kappa * (below + above)
-        strength = np.abs(slope) * ny / constant
-        dq = np.diff(full, axis=0)
-        middle = full[-1] / 2
-        extra = np.zeros((nx, 2))
-        extra[first:first + ramp] = passed / (2 * ramp)
-        total += weight * (kappa * swept + float(np.sum(
-            slope * (full[:-1, :, 0] * dq[:, :, 1] - full[:-1, :, 1] * dq[:, :, 0])
-            - strength * (alpha * dq[:, :, 1] ** 2 + dq[:, :, 0] ** 2 / alpha))))
-        u = _decode(claim["displacement"], 2 * (nx + 1) * (ny + 1)).reshape(ny + 1, nx + 1, 2)
-        for (a, b), fix in held.items():
+    total, motion = known, 0.0
+    us = []
+    for claim, loads in zip(proof["load_cases"], all_loads):
+        u = decode(claim["displacement"], 2 * (nx + 1) * (ny + 1)).reshape(ny + 1, nx + 1, 2)
+        for (a_, b_), fix in held.items():
             for k, c in enumerate("xy"):
                 if c in fix:
-                    motion = max(motion, abs(u[a[1], a[0], k]), abs(u[b[1], b[0], k]))
-        for (a, b), entry in loads.items():
-            axis = 0 if a[1] == b[1] else 1
-            moved = np.outer(1 - gauss, u[a[1], a[0]]) + np.outer(gauss, u[b[1], b[0]])
-            total += 2 * weight * float(np.sum(gw * np.sum(
-                _load_at(entry, axis, gauss) * moved, axis=1)))
-        ll, lr, ul, ur = u[:-1, :-1], u[:-1, 1:], u[1:, :-1], u[1:, 1:]
-        for ix, x in enumerate(grid):
-            v = nu + np.concatenate([[0.0], np.cumsum(slope)])[:-1] + x * slope
-            axial, shear = 1 - strength * alpha, 2 * (1 + v) - strength / alpha
-            if np.any(axial <= 0) or np.any(axial - v**2 <= 0) or np.any(shear <= 0):
-                raise ProofError("the translated energy is not convex")
-            for iy, y in enumerate(grid):
-                dx = (lr - ll) * (1 - y) + (ur - ul) * y
-                dy = (ul - ll) * (1 - x) + (ur - lr) * x
-                field = full[:-1] + y * dq - middle
-                exx = dx[..., 0] - extra[:, 0] + slope * field[..., 0] - strength * alpha * dq[..., 1]
-                gxy = (dx[..., 1] + dy[..., 0] - extra[:, 1] + slope * field[..., 1]
-                       + strength / alpha * dq[..., 0])
-                eyy = dy[..., 1]
-                density[:, :, ix, iy] += weight * (
-                    (exx**2 + 2 * v * exx * eyy + axial * eyy**2) / (axial - v**2)
-                    + gxy**2 / shear)
+                    motion = max(motion, abs(u[a_[1], a_[0], k]), abs(u[b_[1], b_[0], k]))
+        for (a_, b_), entry in loads.items():
+            axis = 0 if a_[1] == b_[1] else 1
+            moved = np.outer(1 - gauss, u[a_[1], a_[0]]) + np.outer(gauss, u[b_[1], b_[0]])
+            total += 2 * float(np.sum(gw * np.sum(_load_at(entry, axis, gauss) * moved, axis=1)))
+        us.append(u)
     level = float(proof["level"])
     if level < 0:
         raise ProofError("negative volume multiplier")
     room = float(setup["material_budget"]) * nx * ny - float(preserved.sum())
     free = ~preserved & ~keep_out
-    total -= (level * room + float(np.sum(np.maximum(density[free] - level, 0.0) * trapezoid))
-              + float(np.sum(density[preserved] * trapezoid)))
+    total -= level * room
+    turn = np.einsum("ia,cij->caj", up, slope) / 2
+    push = np.einsum("ia,cij->caj", up, strength)
+    middle = full[-1] / 2
+    for rows in _blocks(ny, nx):
+        q = full[rows.start:rows.stop + 1]
+        dq = np.diff(q, axis=0)
+        total += float(np.einsum("rci,cij,rcj->", q[:-1], slope, dq, optimize=True) / 2
+                       - np.einsum("rci,cij,rcj->", dq, strength, dq, optimize=True))
+        density = np.empty((rows.stop - rows.start, nx, POINTS, POINTS))
+        steady = np.einsum("caj,rcj->rca", push, dq) + extra
+        for iy, y in enumerate(grid):
+            e = steady + np.einsum("caj,rcj->rca", turn, q[:-1] + y * dq - middle)
+            for ix, x in enumerate(grid):
+                strain = np.concatenate([_strains(u[rows.start:rows.stop + 1], x, y)
+                                         for u in us], axis=-1) - e
+                density[:, :, ix, iy] = np.einsum("rci,rci->rc", strain, np.einsum(
+                    "cij,rcj->rci", flexibility[ix], strain))
+        total -= (float(np.sum(np.maximum(density[free[rows]] - level, 0.0) * trapezoid))
+                  + float(np.sum(density[preserved[rows]] * trapezoid)))
     return total, motion
+
+
+def _blocks(ny: int, nx: int) -> list[slice]:
+    """Rows of elements in portions, because fine meshes do not fit into memory at once."""
+    size = max(1, BLOCK // nx)
+    return [slice(j, min(j + size, ny)) for j in range(0, ny, size)]
 
 
 def recompute(cert: dict[str, Any], solid: BArr, preserved: BArr, keep_out: BArr, nx: int,
               ny: int, h: float) -> dict[str, Any]:
-    """Everything the shape-independent proof claims, recomputed from its fields."""
+    """Everything the shape-independent proof claims, recomputed from its fields. They may live
+    on a mesh that divides every element of the design into ``refinement`` squared parts."""
     proof, setup, material = cert["shape_bounds"], cert["setup"], cert["material"]
+    parts = proof["refinement"]
+    if parts not in (1, 2, 4) or proof["method"] != "translation":
+        raise ProofError("unknown proof method or refinement")
+    solid, preserved, keep_out = (
+        np.repeat(np.repeat(m.reshape(ny, nx), parts, axis=0), parts, axis=1)
+        for m in (solid, preserved, keep_out))
+    nx, ny, h = parts * nx, parts * ny, h / parts
     nu = float(material["poissons_ratio"])
     scale = float(material["youngs_modulus_MPa"]) * float(setup["envelope"]["thickness_mm"])
-    shape = (ny, nx)
-    solid, preserved, keep_out = (m.reshape(shape) for m in (solid, preserved, keep_out))
-    if len(proof["load_cases"]) != len(setup["load_cases"]):
+    if not len(proof["load_cases"]) == len(proof["airy"]) == len(setup["load_cases"]):
         raise ProofError("load cases of the proof and the setup differ")
     held = _supports(setup, nx, ny, h)
-    determinate = _determinate(held)
     gauss, gw = np.polynomial.legendre.leggauss(5)
     gauss, gw = (gauss + 1) / 2, gw / 2
     area = np.outer(gw, gw)
-    grid = np.linspace(0.0, 1.0, POINTS)
-    tw = np.full(POINTS, 1.0 / (POINTS - 1))
-    tw[[0, -1]] /= 2
-    trapezoid = np.outer(tw, tw)
-
-    if proof["method"] not in ("translation", "faded translation"):
-        raise ProofError("unknown proof method")
-    faded = proof["method"] == "faded translation"
-    if len(proof["airy"]) != len(setup["load_cases"]):
-        raise ProofError("load cases of the proof and the setup differ")
-    upper = work = shift = 0.0
-    density = np.zeros((*shape, POINTS, POINTS))
-    violation = support_motion = 0.0
-    for claim, case, airy in zip(proof["load_cases"], setup["load_cases"], proof["airy"]):
-        weight = float(case["weight"])
+    upper = violation = 0.0
+    for case, airy in zip(setup["load_cases"], proof["airy"]):
         loads = _loads(case, nx, ny, h)
-        field = _Field(_decode(airy, 4 * (nx + 1) * (ny + 1)), nx, ny)
-        violation = max(violation, _check_equilibrium(field, solid, held, loads, nx, ny))
-        sxx, syy, sxy = field.stress(gauss, gauss)
-        energy = sxx**2 + syy**2 - 2 * nu * sxx * syy + 2 * (1 + nu) * sxy**2
-        upper += weight * float(np.sum(energy[solid] * area))
-        if faded:
-            continue
-        p = float(claim["proof_poissons_ratio"])
-        if not -1 < p < 1:
-            raise ProofError("Poisson's ratio of the proof is outside (-1, 1)")
-        if p != nu:
-            if not determinate:
-                raise ProofError("a changed Poisson's ratio needs statically determinate rollers")
-            shift += weight * 2 * (p - nu) * float(np.sum((sxx * syy - sxy**2) * area))
-        u = _decode(claim["displacement"], 2 * (nx + 1) * (ny + 1))
-        d = u.reshape(ny + 1, nx + 1, 2)
-        for (a, b), fix in held.items():
-            for k, c in enumerate("xy"):
-                if c in fix:
-                    support_motion = max(support_motion, abs(d[a[1], a[0], k]),
-                                         abs(d[b[1], b[0], k]))
-        for (a, b), entry in loads.items():
-            axis = 0 if a[1] == b[1] else 1
-            moved = np.outer(1 - gauss, d[a[1], a[0]]) + np.outer(gauss, d[b[1], b[0]])
-            work += weight * float(np.sum(gw * np.sum(_load_at(entry, axis, gauss) * moved,
-                                                      axis=1)))
-        density += weight * _density(u, nx, ny, p, grid)
-
-    if faded:
-        lower, support_motion = _faded_lower(proof, setup, preserved, keep_out, nu)
-        return {"upper": upper / scale, "lower": lower / scale, "violation": violation,
-                "support_motion": support_motion, "determinate": determinate}
-    level = float(proof["level"])
-    if level < 0:
-        raise ProofError("negative volume multiplier")
-    room = float(setup["material_budget"]) * nx * ny - float(preserved.sum())
-    free = ~preserved & ~keep_out
-    relaxed = (level * room + float(np.sum(np.maximum(density[free] - level, 0.0) * trapezoid))
-               + float(np.sum(density[preserved] * trapezoid)))
-    return {"upper": upper / scale, "lower": (2 * work - relaxed + shift) / scale,
-            "violation": violation, "support_motion": support_motion,
-            "determinate": determinate}
+        dofs = decode(airy, 4 * (nx + 1) * (ny + 1)).reshape(ny + 1, nx + 1, 4)
+        worst = largest = 0.0
+        for rows in _blocks(ny, nx):
+            field = _Field(dofs[rows.start:rows.stop + 1], nx, rows.stop - rows.start)
+            found = _check_equilibrium(field, solid[rows], held, loads, nx, ny, rows.start)
+            worst, largest = max(worst, found[0]), max(largest, found[1])
+            sxx, syy, sxy = field.stress(gauss, gauss)
+            energy = sxx**2 + syy**2 - 2 * nu * sxx * syy + 2 * (1 + nu) * sxy**2
+            upper += float(case["weight"]) * float(np.sum(energy[solid[rows]] * area))
+        violation = max(violation, worst / largest if largest > 0 else 0.0)
+    lower, support_motion = _lower(proof, setup, preserved, keep_out, nu)
+    return {"upper": upper / scale, "lower": lower / scale, "violation": violation,
+            "support_motion": support_motion}
