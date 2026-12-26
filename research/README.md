@@ -19,4 +19,6 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `bar_spacings.py` | Bar spacings judged by the certified upper bound |
 | `bound_loss_map.py`, `bound_loss_map_clamped.py` | Where the lower bound loses accuracy |
 | `densities_at_points.py`, `inner_solver.py`, `profile_search.py` | Solving the relaxation, and the translation's profile |
+| `polish_by_upper_bound.py` | Improving a design by the certified upper bound |
+| `stress_field_refinement.py`, `lower_bound_refinement.py`, `refinement_settings.py` | Proof fields on finer meshes |
 | `pic.py` | Pictures of designs |

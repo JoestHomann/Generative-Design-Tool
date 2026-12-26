@@ -68,6 +68,7 @@ positive part. Every choice of kappa, alpha, q and u gives a valid bound.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -75,6 +76,7 @@ from numpy.typing import NDArray
 from scipy.optimize import minimize, minimize_scalar
 
 from . import fem, setup, topology
+from .filling import fill
 from .setup import Problem
 
 FloatArray = NDArray[np.float64]
@@ -102,7 +104,7 @@ _CENTRE = 2
 _WEIGHTS = np.outer([0.125, 0.25, 0.25, 0.25, 0.125], [0.125, 0.25, 0.25, 0.25, 0.125])
 # On coarse meshes the relaxed density varies inside the elements: one value per sample point
 # of a 3 x 3 grid (entries of _GRID). The solution then maximizes the certified expression.
-POINT_ELEMENTS = 15_000
+POINT_ELEMENTS = 6_000
 _POINTS = [(a, b, wa * wb) for a, wa in ((0, 0.25), (2, 0.5), (4, 0.25))
            for b, wb in ((0, 0.25), (2, 0.5), (4, 0.25))]
 _G = 0.5 / np.sqrt(3.0)
@@ -236,11 +238,12 @@ def _materials(nx: int, ny: int, nu: float, fade: Fade, stretch: Stretch) -> _Ma
     return _Materials(slope, strength, out)
 
 
-def _prestrain(q: FloatArray, m: _Materials, alpha: float) -> tuple[FloatArray, FloatArray, float]:
-    """e at the lower and upper border of each element, and the constant of step 4 without K.
+def _prestrain(q: FloatArray, end: FloatArray, m: _Materials, alpha: float
+               ) -> tuple[FloatArray, FloatArray, float]:
+    """For some rows of elements, ``end`` being q at the upper end of the lines: e at the lower and upper border of each element, and the constant of step 4 without K.
     Subtracting q(H) / 2 changes nothing if q has the right end value (steps 4 and 6)."""
     bxx, bxy = np.diff(q[:, :, 1], axis=0), -np.diff(q[:, :, 0], axis=0)
-    middle = q[-1] / 2
+    middle = end / 2
     borders = [np.stack([-m.slope * c[:, :, 0] + m.strength * alpha * bxx, np.zeros_like(bxx),
                          -m.slope * c[:, :, 1] + m.strength / alpha * bxy], axis=-1)
                for c in (q[:-1] - middle, q[1:] - middle)]
@@ -263,20 +266,29 @@ class _Case:
         self.stretch = stretch
         self.loads = loads
         self.points = self.nx * self.ny <= POINT_ELEMENTS
-        self.dofs = fem.element_dofs(self.nx, self.ny).reshape(self.ny, self.nx, 8)
-        self.model = fem.Model(replace(problem, load_cases=[problem.load_cases[index]]))
+        self.index = index
         # straight lines to the known end value; the search replaces them if it is not known
         t = np.linspace(0.0, 1.0, self.ny + 1)[:, None, None]
         self.initial: FloatArray = t * loads.end[None]
         self.reference = self.initial
 
-    def prepare(self, fade: Fade, solve: bool = True) -> bool:
-        """Set up a translation, with the element matrices if it is to be solved."""
-        m = _materials(self.nx, self.ny, self.nu, fade, self.stretch)
-        if m is None:
-            return False
-        self.fade, self.m = fade, m
-        self.lower, self.upper, self.constant = _prestrain(self.reference, m, fade.alpha)
+    @cached_property
+    def dofs(self) -> NDArray[np.int64]:
+        return fem.element_dofs(self.nx, self.ny).reshape(self.ny, self.nx, 8)
+
+    @cached_property
+    def model(self) -> fem.Model:
+        return fem.Model(replace(self.problem, load_cases=[self.problem.load_cases[self.index]]))
+
+    def materials(self, fade: Fade) -> _Materials | None:
+        return _materials(self.nx, self.ny, self.nu, fade, self.stretch)
+
+    def prestrain(self, fade: Fade, m: _Materials, rows: slice
+                  ) -> tuple[FloatArray, FloatArray, float]:
+        """e at the lower and upper border of the elements in ``rows``, and their share of the
+        constant of step 4 without K."""
+        lower, upper, constant = _prestrain(self.reference[rows.start:rows.stop + 1],
+                                            self.reference[-1], m, fade.alpha)
         if not self.stretch.free_end:
             extra = -m.slope[:, None] * self.loads.below / 2
             passed = self.loads.middle(fade) @ self.loads.above
@@ -284,9 +296,18 @@ class _Case:
             inside = np.flatnonzero(self.loads.blocked[first:self.stretch.last])
             count = int(inside[0]) if inside.size else self.stretch.last - first
             extra[first:first + count] += passed / (2 * count)
-            for e in (self.lower, self.upper):
+            for e in (lower, upper):
                 e[:, :, 0] += extra[:, 0]
                 e[:, :, 2] += extra[:, 1]
+        return lower, upper, constant
+
+    def prepare(self, fade: Fade, solve: bool = True) -> bool:
+        """Set up a translation, with the element matrices if it is to be solved."""
+        m = self.materials(fade)
+        if m is None:
+            return False
+        self.fade, self.m = fade, m
+        self.lower, self.upper, self.constant = self.prestrain(fade, m, slice(0, self.ny))
         if not solve:
             return True
         # stiffness, load and self energy per density value (last but two axes: density values)
@@ -408,6 +429,10 @@ class Relaxation:
             if self.cases[0].points:
                 self.density = np.repeat(self.density, len(_POINTS), axis=2)
         self.step = coarse.step
+        self.take_references(coarse)
+
+    def take_references(self, coarse: Relaxation) -> None:
+        """The same reference fields as on the mesh with doubled element size."""
         for mine, theirs in zip(self.cases, coarse.cases):
             q = np.repeat(theirs.reference, 2, axis=1)
             mine.reference = np.empty((mine.ny + 1, mine.nx, 2))
@@ -423,16 +448,6 @@ class Relaxation:
         best = self.evaluate(fades, POLISH_ROUNDS, patience=2)
         self.iterations, self.tolerance = ITERATIONS, TOLERANCE
         return best
-
-    def adopt(self, coarse: Relaxation, fades: list[Fade]) -> FadedBound | None:
-        """The bound with the displacements of the mesh with doubled element size. They are the
-        same functions on this mesh, so nothing has to be solved."""
-        self.start_from(coarse)
-        for mine, theirs, fade in zip(self.cases, coarse.cases, fades):
-            mine.u = fem.prolonged(theirs.u, theirs.nx, theirs.ny)
-            if not mine.prepare(fade, solve=False):
-                return None
-        return self._bound(fades)
 
     def evaluate(self, fades: list[Fade], updates: int, patience: int = 1000
                  ) -> FadedBound | None:
@@ -492,13 +507,8 @@ class Relaxation:
             reached = value - float(np.sum((energy * weights)[self.active & ~free])) - top
             if current - reached <= self.tolerance * abs(current):
                 break
-            lo, hi = 0.0, float(energy[free].max()) * 1e6
-            y = x[free]
-            while hi - lo > 1e-9 * (hi + lo):
-                mid = 0.5 * (lo + hi)
-                y = np.clip(x[free] * (energy[free] / mid) ** UPDATE_POWER,
-                            np.maximum(1e-5, x[free] - 0.3), np.minimum(1.0, x[free] + 0.3))
-                lo, hi = (mid, hi) if float(np.sum(y * share)) > room else (lo, mid)
+            y = fill(x[free] * energy[free] ** UPDATE_POWER, np.maximum(1e-5, x[free] - 0.3),
+                     np.minimum(1.0, x[free] + 0.3), room, share)
             x = x.copy()
             x[free] = y
         return x

@@ -52,7 +52,7 @@ def test_solid_part_bounds_tighten_as_the_mesh_is_refined() -> None:
 
 def test_translated_bound_beats_the_plain_relaxation() -> None:
     b = shape_bounds(rolling_beam(nx=120, ny=40))
-    assert b["lower_bound_Nmm"] > b["plain_lower_bound_Nmm"]
+    assert b["lower_bound_Nmm"] > b["untranslated_bound_on_a_coarse_mesh_Nmm"]
 
 
 def test_changing_poissons_ratio_shifts_compliance_by_the_determinant_integral() -> None:
@@ -92,8 +92,7 @@ def test_clamped_supports_on_one_side_get_a_translated_bound(side: str) -> None:
     setup = clamped_panel_on(side)
     b = shape_bounds(setup)
     assert b["status"] == "certified", b
-    assert b["method"] == "faded translation"
-    assert b["lower_bound_Nmm"] > 1.02 * b["plain_lower_bound_Nmm"]
+    assert b["lower_bound_Nmm"] > 1.02 * b["untranslated_bound_on_a_coarse_mesh_Nmm"]
 
 
 def test_translated_bound_for_clamped_supports_does_not_depend_on_orientation() -> None:
@@ -105,7 +104,7 @@ def test_translated_bound_for_clamped_supports_does_not_depend_on_orientation() 
 def test_clamped_solid_part_keeps_the_bounds_in_order() -> None:
     setup = clamped_panel_on("left", budget=1.0)
     b = shape_bounds(setup)
-    assert b["plain_lower_bound_Nmm"] <= b["lower_bound_Nmm"] < b["upper_bound_Nmm"]
+    assert b["untranslated_bound_on_a_coarse_mesh_Nmm"] <= b["lower_bound_Nmm"] < b["upper_bound_Nmm"]
 
 
 def test_area_inequality_behind_the_faded_translation() -> None:
@@ -133,9 +132,9 @@ LAYOUTS = ["pads", "ends", "end and pad"]
 @pytest.mark.parametrize("kind", ["ends", "end and pad"])
 def test_translation_between_supports_beats_the_plain_bound(kind: str) -> None:
     b = shape_bounds(bridge(kind, budget=0.4))
-    assert b["status"] == "certified" and b["method"] == "faded translation"
+    assert b["status"] == "certified"
     assert not b["free_end"]
-    assert b["lower_bound_Nmm"] > 1.003 * b["plain_lower_bound_Nmm"]
+    assert b["lower_bound_Nmm"] > 1.003 * b["untranslated_bound_on_a_coarse_mesh_Nmm"]
 
 
 @pytest.mark.parametrize("kind", LAYOUTS)
@@ -199,5 +198,5 @@ def test_profile_beats_the_constant_translation_on_rollers() -> None:
                                   materials.load_library(None))
     cases = sb.boundary(problem)
     constant, _ = sb.best_lower_bound(problem, cases)
-    varying = sb.best_faded_bound(problem, cases, constant.nu)
+    varying = sb.best_bound(problem, cases, constant.nu, 0)
     assert varying is not None and varying.value > 1.005 * constant.scaled_value

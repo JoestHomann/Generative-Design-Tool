@@ -202,15 +202,16 @@ def test_shape_proofs_pass(shape_certificates: dict[str, dict[str, Any]], name: 
     assert "shape proof: lower bound" in {c.name for c in report.checks}
 
 
-def test_constant_translation_with_a_nonzero_determinant_integral(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gdt.shape_bounds, "best_faded_bound", lambda *_: None)
-    cert = json.loads(json.dumps(gdt.optimize(oblique_beam(36, 12)).certificate))
-    assert cert["shape_bounds"]["method"] == "translation"
+def test_supports_all_around_leave_the_plain_relaxation() -> None:
+    """Without a stretch free of supports the translation is zero; the proof still holds."""
+    setup = clamped_panel_on("left", 0.5)
+    w, h = 80.0, 40.0
+    setup["supports"] += [
+        {"x_mm": x, "y_mm": y, "width_mm": 4.0, "height_mm": 0.0, "fix": "xy"}
+        for y in (0.0, h) for x in np.arange(4.0, w, 4.0).tolist()]
+    cert = json.loads(json.dumps(gdt.optimize(setup).certificate))
+    assert cert["shape_bounds"]["status"] == "certified"
     assert gdt_check.check(cert).passed
-    case = cert["shape_bounds"]["load_cases"][0]
-    assert abs(case["determinant_integral_N2"]) > 1e5
-    assert case["proof_poissons_ratio"] != 0.33
 
 
 def edit_field(field: str, change: Callable[[np.ndarray], None]
@@ -218,9 +219,10 @@ def edit_field(field: str, change: Callable[[np.ndarray], None]
     def apply(c: dict[str, Any]) -> None:
         proof = c["shape_bounds"]
         holder, key = (proof["airy"], 0) if field == "airy" else (proof["load_cases"][0], field)
-        x = np.frombuffer(zlib.decompress(base64.b64decode(holder[key])), dtype="<f8").copy()
+        planes = np.frombuffer(zlib.decompress(base64.b64decode(holder[key])), dtype=np.uint8)
+        x = np.frombuffer(planes.reshape(8, -1).T.tobytes(), dtype="<f8").copy()
         change(x)
-        holder[key] = base64.b64encode(zlib.compress(x.tobytes())).decode()
+        holder[key] = gdt.certificate.encode_compressed(x)
     return apply
 
 
@@ -271,7 +273,7 @@ PROFILE_TAMPERING = {
 def test_tampered_profile_on_rollers_fails(shape_certificates: dict[str, dict[str, Any]],
                                            tamper: str) -> None:
     cert = copy.deepcopy(shape_certificates["rollers"])
-    assert cert["shape_bounds"]["method"] == "faded translation" and cert["shape_bounds"]["rollers"]
+    assert cert["shape_bounds"]["rollers"]
     PROFILE_TAMPERING[tamper](cert)
     report = gdt_check.check(cert)
     assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
@@ -293,7 +295,7 @@ FADED_TAMPERING = {
 def test_tampered_faded_proof_fails(shape_certificates: dict[str, dict[str, Any]],
                                     tamper: str) -> None:
     cert = copy.deepcopy(shape_certificates["clamped right"])
-    assert cert["shape_bounds"]["method"] == "faded translation"
+    assert not cert["shape_bounds"]["rollers"]
     FADED_TAMPERING[tamper](cert)
     report = gdt_check.check(cert)
     assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
@@ -340,7 +342,7 @@ def test_bounds_taken_over_from_a_coarser_mesh_pass(monkeypatch: pytest.MonkeyPa
                                                     name: str) -> None:
     """Very fine meshes reuse the displacements of the next coarser one."""
     monkeypatch.setattr(gdt.bounds, "SOLVE_ELEMENTS", 1000)
-    monkeypatch.setattr(gdt.shape_bounds, "SOLVE_ELEMENTS", 1000)
+    monkeypatch.setattr(gdt.shape_bounds, "DIRECT_ELEMENTS", 1000)
     monkeypatch.setattr(gdt.shape_bounds, "FADED_SEARCH_ELEMENTS", 400)
     setup = {"rollers": lambda: rolling_beam(nx=60, ny=20, budget=0.5),
              "clamped": lambda: {**clamped_panel_on("left", 0.5), "mesh": {"nx": 80, "ny": 40}},
@@ -349,6 +351,6 @@ def test_bounds_taken_over_from_a_coarser_mesh_pass(monkeypatch: pytest.MonkeyPa
     assert "displacements" in cert["relaxed_design"]
     report = gdt_check.check(cert)
     assert report.passed, report.summary()
-    cert["relaxed_design"]["displacements"][0] = base64.b64encode(zlib.compress(
-        (np.ones(2 * (setup["mesh"]["nx"] + 1) * (setup["mesh"]["ny"] + 1))).tobytes())).decode()
+    cert["relaxed_design"]["displacements"][0] = gdt.certificate.encode_compressed(
+        np.ones(2 * (setup["mesh"]["nx"] + 1) * (setup["mesh"]["ny"] + 1)))
     assert not gdt_check.check(cert).passed

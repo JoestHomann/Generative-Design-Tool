@@ -45,8 +45,9 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 from scipy.optimize import minimize_scalar
 
-from . import faded_bound, fem, linsolve, topology
-from .setup import Problem, coarser
+from . import faded_bound, fem, linsolve, refine, topology
+from .filling import fill
+from .setup import Problem, coarser, finer
 
 FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
@@ -55,7 +56,7 @@ SAMPLES = 5            # sample points per element direction for the energy inte
 SEARCH_ELEMENTS = 5000  # nu' is searched on a coarsened mesh of about this size
 FADED_SEARCH_ELEMENTS = 1500
 STRETCHES = 3           # support-free stretches that are tried, longest first
-SOLVE_ELEMENTS = 500_000   # finer meshes take over the displacements of the next coarser one
+DIRECT_ELEMENTS = 60_000   # finer meshes improve the fields of the next coarser one instead
 NU_LIMIT = 0.95
 RELAXED_ITERATIONS = 60
 RELAXED_TOL = 1e-3
@@ -395,7 +396,8 @@ class _AirySpace:
         unknown = np.repeat(used & (self.owner < 0), 4)
         for node, entry in self.partial.items():
             unknown[[4 * node + q for q in entry]] = False
-        rows.append(np.flatnonzero(unknown))
+        self.nodal = np.flatnonzero(unknown)   # dofs that are unknowns themselves
+        rows.append(self.nodal)
         count = null.shape[1]
         cols.append(count + np.arange(rows[-1].size))
         vals.append(np.ones(rows[-1].size))
@@ -440,6 +442,23 @@ def equilibrated_airy(problem: Problem, design: BoolArray, edges: list[_Edge],
     reduced.sort_indices()
     y = linsolve.SpdSolver().solve(reduced, rhs)
     return space.field(np.asarray(y).ravel())
+
+
+def refined_airy(problem: Problem, design: BoolArray, edges: list[_Edge], nu: float,
+                 coarse: FloatArray) -> FloatArray:
+    """A better stress field for a design on a mesh with half the element size, from the Airy
+    dofs ``coarse`` on the mesh before."""
+    space = _AirySpace(problem, design, edges)
+    phi = refine.halved_airy(coarse, problem.nx // 2, problem.ny // 2)
+    groups = space.null.shape[2]
+    y = refine.improved_airy(space.offset, space.basis, groups, space.element_dofs,
+                             airy_stiffness(nu), phi)
+    # Equilibrium holds for all values of the nodal unknowns, so they can be shortened, which
+    # makes the certificate smaller. The step is about 1e-7 of the largest stress resultant.
+    largest = float(np.abs(y[groups:][space.nodal % 4 == 3]).max(initial=0.0)) or 1.0
+    step = 2.0 ** (np.floor(np.log2(largest)) - 23)
+    y[groups:] = np.round(y[groups:] / step) * step
+    return space.field(y)
 
 
 def airy_energy(problem: Problem, design: BoolArray, phi: FloatArray, nu: float) -> float:
@@ -553,13 +572,8 @@ def _relaxed_solution(problem: Problem, nus: list[float]
                 <= RELAXED_TOL * value or abs(previous - value) <= 1e-6 * value:
             break
         previous = value
-        lo, hi = 0.0, float(energy[free].max()) * 1e6
-        y = x[free]
-        while hi - lo > 1e-9 * (hi + lo):
-            mid = 0.5 * (lo + hi)
-            y = np.clip(x[free] * np.sqrt(energy[free] / mid),
-                        np.maximum(1e-5, x[free] - 0.3), np.minimum(1.0, x[free] + 0.3))
-            lo, hi = (mid, hi) if y.sum() > room else (lo, mid)
+        y = fill(x[free] * np.sqrt(energy[free]), np.maximum(1e-5, x[free] - 0.3),
+                 np.minimum(1.0, x[free] + 0.3), room)
         x = x.copy()
         x[free] = y
     return displacements, x
@@ -653,19 +667,24 @@ def _faded_relaxation(problem: Problem, stretch: faded_bound.Stretch
                                   lambda k, u: external_work(problem, cases[k], u))
 
 
-def best_faded_bound(problem: Problem, cases: list[list[_Edge]],
-                     nus: list[float] | None = None) -> faded_bound.FadedBound | None:
-    """The best bound with a translation that varies over the envelope. ``nus`` are good
-    constant translations, if the supports are statically determinate rollers."""
-    best: tuple[float, Problem, Problem, faded_bound.Relaxation, list[faded_bound.Fade]] | None
-    best, result = None, None
+def best_bound(problem: Problem, cases: list[list[_Edge]], nus: list[float], halvings: int
+               ) -> faded_bound.FadedBound | None:
+    """The best lower bound with a translation that varies over the envelope, with fields on a
+    mesh finer than the problem's by ``halvings``. ``nus`` are good constant translations, if
+    the supports are statically determinate rollers. Without any stretch free of supports the
+    translation is zero, which leaves the plain relaxation."""
+    nx, ny, nu = problem.nx, problem.ny, problem.material.poissons_ratio
     if all(determinant_integral(edges) is not None for edges in cases):
-        side = "left" if problem.nx >= problem.ny else "bottom"  # vary along the longer side
-        options = [faded_bound.Stretch(side, 0, max(problem.nx, problem.ny), True, True)]
+        side = "left" if nx >= ny else "bottom"  # vary along the longer side
+        options = [faded_bound.Stretch(side, 0, max(nx, ny), True, True)]
     else:
         options = faded_bound.stretches(problem, [(e.a, e.b) for e in cases[0] if e.fix]
                                         )[:STRETCHES]
-    for stretch in options:
+    nothing = faded_bound.Stretch("left", 0, nx, True)
+    best = None
+    for stretch in [*options, nothing]:
+        if stretch is nothing and best is not None:
+            break
         framed = replace(faded_bound.problem_in_frame(problem, stretch.side), thickness=1.0)
         coarse = _coarsened(framed, FADED_SEARCH_ELEMENTS)
         factor = framed.nx // coarse.nx
@@ -673,27 +692,42 @@ def best_faded_bound(problem: Problem, cases: list[list[_Edge]],
             continue
         relaxation = _faded_relaxation(coarse, replace(stretch, first=stretch.first // factor,
                                                        last=stretch.last // factor))
-        nu = problem.material.poissons_ratio
-        fades = relaxation.search([n - nu for n in nus or [nu] * len(cases)])
+        fades = ([faded_bound.Fade(np.zeros(coarse.nx + 1), 1.0) for _ in cases]
+                 if stretch is nothing else relaxation.search([n - nu for n in nus]))
         relaxation.restart()
         bound = relaxation.evaluate(fades, faded_bound.REFERENCE_UPDATES)
-        if bound is not None and (best is None or bound.value > best[0]):
-            best, result = (bound.value, framed, coarse, relaxation, fades), bound
+        if bound is not None and (best is None or bound.value > best[0].value):
+            best = (bound, framed, coarse, relaxation, fades)
     if best is None:
         return None
-    _, framed, current, relaxation, fades = best
-    while current.nx < framed.nx:  # mesh by mesh, each from the last one
-        current = _coarsened(framed, 4 * current.n_elements)
-        finer = _faded_relaxation(current, relaxation.stretch.scaled(2))
+    result, framed, current, relaxation, fades = best
+    us = [c.u for c in relaxation.cases]
+    assert relaxation.density is not None
+    density = relaxation.density @ relaxation.cases[0].weights
+    while current.nx < framed.nx * 2 ** halvings:  # mesh by mesh, each from the last one
+        nx, ny = current.nx, current.ny
+        current = (_coarsened(framed, 4 * current.n_elements) if nx < framed.nx
+                   else replace(finer(current), thickness=1.0))
+        fine = _faded_relaxation(current, relaxation.stretch.scaled(2))
         fades = [f.refined() for f in fades]
-        if current.n_elements > SOLVE_ELEMENTS:
-            result = finer.adopt(relaxation, fades)
+        direct = current.n_elements <= DIRECT_ELEMENTS
+        if direct:
+            fine.start_from(relaxation)
         else:
-            finer.start_from(relaxation)
-            result = finer.polish(fades)
-        relaxation = finer
-        if result is None:
-            return None
+            fine.take_references(relaxation)
+        relaxation = fine
+        if direct:
+            found = fine.polish(fades)
+            if found is None or fine.density is None:
+                return None
+            result, us = found, [c.u for c in fine.cases]
+            density = fine.density @ fine.cases[0].weights
+            continue
+        us = [fem.prolonged(u, nx, ny) for u in us]
+        density = np.repeat(np.repeat(density, 2, axis=0), 2, axis=1)
+        # the level is an energy per element, whose area is a quarter of the last one's
+        result, density = refine.improved_bound(fine, fades, us, density, result.level / 4)
+        us = result.displacements
     return result
 
 
@@ -710,6 +744,14 @@ def _coarsened(problem: Problem, limit: int = SEARCH_ELEMENTS) -> Problem:
             break
         problem = coarse
     return problem
+
+
+def constant_translations(problem: Problem) -> tuple[list[float], float]:
+    """Good values of nu' per load case for statically determinate rollers (otherwise nu), and
+    the plain bound times E t for comparison, both from a coarse mesh."""
+    coarse = _coarsened(problem)
+    low, plain = best_lower_bound(coarse, boundary(coarse))
+    return low.nu, plain
 
 
 def best_lower_bound(problem: Problem, cases: list[list[_Edge]]) -> tuple[LowerBound, float]:

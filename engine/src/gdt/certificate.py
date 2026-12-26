@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._version import __version__ as _version
-from . import bounds, faded_bound, fem, linsolve, shape_bounds, topology
+from . import bounds, faded_bound, fem, linsolve, setup, shape_bounds, topology
 from .binarize import Binary
 from .optimizer import OptimizerResult
 from .setup import Problem
@@ -19,6 +19,9 @@ from .setup import Problem
 SCHEMA_VERSION = 1
 TARGET_GAP = 0.05
 STRETCH_GAP = 0.02
+HALVED_ELEMENTS = 5_200_000        # largest mesh for the proof fields
+TWICE_HALVED_ELEMENTS = 400_000
+ENCODING = "float64 little-endian, bytes grouped by significance, zlib, base64"
 SHAPE_MARGIN = 1e-7  # relative floating-point margin of the shape-independent bounds
 # Relative floating-point margin of the bounds on the mesh. Two solvers differ by up to 1e-8 in
 # compliance on meshes with 300 000 elements, although their residuals are far smaller.
@@ -103,8 +106,8 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
                        "added to the upper bound and subtracted from the lower bound",
     })
     cert["relaxed_design"] = {
-        **({"encoding": "float64 little-endian, zlib, base64",
-            "displacements": [encode_compressed(u) for u in lb.displacements]} if lb.taken_over
+        **({"encoding": ENCODING,
+            "displacements": [encode_compressed(_rounded(u)) for u in lb.displacements]} if lb.taken_over
            else {"encoding": "float64 little-endian, base64",
                  "data": encode_floats(lb.relaxed_design)}),
         "relaxed_compliance_Nmm": lb.relaxed_compliance,
@@ -141,26 +144,34 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
 
 
 def encode_compressed(x: NDArray[np.float64]) -> str:
-    return base64.b64encode(zlib.compress(x.astype("<f8").tobytes(), 6)).decode("ascii")
+    """Bytes of equal significance are stored together, which compresses far better."""
+    planes = np.frombuffer(x.astype("<f8").tobytes(), dtype=np.uint8).reshape(-1, 8).T
+    return base64.b64encode(zlib.compress(planes.tobytes(), 6)).decode("ascii")
 
 
-def _plain_fields(problem: Problem, low: shape_bounds.LowerBound) -> dict[str, Any]:
-    return {"method": "translation", "level": low.level, "load_cases": [
-        {"name": lc.name, "proof_poissons_ratio": low.nu[k],
-         "determinant_integral_N2": low.determinants[k],
-         "displacement": encode_compressed(low.displacements[k])}
-        for k, lc in enumerate(problem.load_cases)]}
+def _rounded(x: NDArray[np.float64]) -> NDArray[np.float64]:
+    """To 9 digits, for fields that may be chosen freely: short numbers compress well."""
+    mantissa, exponent = np.frexp(x)
+    out: NDArray[np.float64] = np.ldexp(np.round(mantissa * 2.0 ** 30) / 2.0 ** 30, exponent)
+    return out
 
 
-def _faded_fields(bound: faded_bound.FadedBound) -> dict[str, Any]:
-    return {"method": "faded translation", "level": bound.level, "left_side": bound.stretch.side,
+def _halvings(n_elements: int) -> int:
+    """How often the elements are halved for the proof fields."""
+    if n_elements * 16 <= TWICE_HALVED_ELEMENTS:
+        return 2
+    return 1 if n_elements * 4 <= HALVED_ELEMENTS else 0
+
+
+def _faded_fields(bound: faded_bound.FadedBound, names: list[str]) -> dict[str, Any]:
+    return {"method": "translation", "level": bound.level, "left_side": bound.stretch.side,
             "frame": "mirrored or transposed so that the side named above is on the left",
             "first_column": bound.stretch.first, "last_column": bound.stretch.last,
             "free_end": bound.stretch.free_end, "rollers": bound.stretch.rollers,
             "load_cases": [
-                {"kappa": encode_compressed(f.kappa), "alpha": f.alpha,
-                 "displacement": encode_compressed(u), "reference": encode_compressed(q)}
-                for f, u, q in zip(bound.fades, bound.displacements, bound.references)]}
+                {"name": name, "kappa": encode_compressed(f.kappa), "alpha": f.alpha,
+                 "displacement": encode_compressed(u), "reference": encode_compressed(_rounded(q))}
+                for name, f, u, q in zip(names, bound.fades, bound.displacements, bound.references)]}
 
 
 def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]:
@@ -170,36 +181,47 @@ def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]
                 "reason": "parts of the design touch only at a point; refine the mesh"}
     nu = problem.material.poissons_ratio
     scale = problem.material.youngs_modulus_MPa * problem.thickness
+    halvings = _halvings(problem.n_elements)
+    fine, fine_design = problem, design
     try:
         cases = shape_bounds.boundary(problem)
         airy = [shape_bounds.equilibrated_airy(problem, design, edges, nu) for edges in cases]
+        for _ in range(halvings):
+            fine_design = np.repeat(np.repeat(fine_design.reshape(fine.ny, fine.nx), 2, axis=0),
+                                    2, axis=1).ravel()
+            fine = setup.finer(fine)
+            airy = [shape_bounds.refined_airy(fine, fine_design, edges, nu, phi)
+                    for edges, phi in zip(shape_bounds.boundary(fine), airy)]
     except shape_bounds.NotApplicable as exc:
         return {"status": "not applicable", "reason": str(exc)}
     except RuntimeError as exc:
         return {"status": "no bound established", "reason": str(exc)}
-    energies = [shape_bounds.airy_energy(problem, design, phi, nu) for phi in airy]
-    ub = sum(lc.weight * e for lc, e in zip(problem.load_cases, energies)) / scale
-    low, plain = shape_bounds.best_lower_bound(problem, cases)
-    lb = low.scaled_value / scale
-    faded = shape_bounds.best_faded_bound(problem, cases, low.nu)
-    if faded is not None and faded.value / scale <= lb:
-        faded = None
-    if faded is not None:
-        lb = faded.value / scale
+    ub = sum(lc.weight * shape_bounds.airy_energy(fine, fine_design, phi, nu)
+             for lc, phi in zip(problem.load_cases, airy)) / scale
+    encoded = [encode_compressed(phi) for phi in airy]
+    del airy
+    nus, plain = shape_bounds.constant_translations(problem)
+    low = shape_bounds.best_bound(problem, cases, nus, halvings)
+    if low is None:
+        return {"status": "no bound established", "reason": "no lower bound found"}
+    low.displacements = [_rounded(u) for u in low.displacements]
+    lb = low.value / scale
     if not (np.isfinite(lb) and np.isfinite(ub) and lb > 0):
         return {"status": "no bound established", "reason": "no positive lower bound found"}
     ub_adj, lb_adj = ub * (1 + SHAPE_MARGIN), lb * (1 - SHAPE_MARGIN)
     gap = (ub_adj - lb_adj) / lb_adj
     return {
         "status": "certified",
-        "upper_bound_Nmm": ub, "lower_bound_Nmm": lb, "plain_lower_bound_Nmm": plain / scale,
+        "upper_bound_Nmm": ub, "lower_bound_Nmm": lb,
+        "untranslated_bound_on_a_coarse_mesh_Nmm": plain / scale,
         "upper_bound_adjusted_Nmm": ub_adj, "lower_bound_adjusted_Nmm": lb_adj,
         "relative_margin": SHAPE_MARGIN, "gap": gap, "gap_percent": 100 * gap,
         "target": {"gap_max": TARGET_GAP, "met": bool(gap <= TARGET_GAP),
                    "stretch_gap_max": STRETCH_GAP, "stretch_met": bool(gap <= STRETCH_GAP)},
-        "encoding": "float64 little-endian, zlib, base64",
-        **(_plain_fields(problem, low) if faded is None else _faded_fields(faded)),
-        "airy": [encode_compressed(phi) for phi in airy],
+        "encoding": ENCODING,
+        "refinement": 2 ** halvings,
+        **_faded_fields(low, [lc.name for lc in problem.load_cases]),
+        "airy": encoded,
         "statement": (f"No shape of any kind inside the envelope that respects the preserved and "
                       f"keep-out regions and uses at most {100 * problem.budget:g} % of the "
                       f"envelope has a compliance below {lb_adj:.6g} N mm. This design's exact "

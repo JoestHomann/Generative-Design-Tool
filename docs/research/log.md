@@ -6,13 +6,13 @@ Goal: a certified gap of at most 5 % against every shape, for all typical setups
 
 | Case | Material | Best certified gap | Target |
 | --- | --- | --- | --- |
-| Beam on rollers | 70 % | 3.3 % (480 × 160) | met |
-| Beam on rollers | 50 % | 4.3 % (960 × 320) | met |
-| Beam on rollers | 30 % | 5.3 % (1920 × 640) | open |
+| Beam on rollers | 70 % | 3.0 % (480 × 160) | met |
+| Beam on rollers | 50 % | 4.1 % (960 × 320) | met |
+| Beam on rollers | 30 % | 4.99 % (1920 × 640) | met, just |
 | Clamped panel | 70 % | 4.3 % (480 × 240) | met |
-| Clamped panel | 50 % | 4.6 % (1280 × 640) | met |
+| Clamped panel | 50 % | 4.4 % (1280 × 640) | met |
 | Clamped panel | 30 % | 10.0 % (960 × 480, experiment) | open |
-| Beam on two clamped feet | 50 % | 2.8 % (480 × 160) | met |
+| Beam on two clamped feet | 50 % | 2.4 % (480 × 160) | met |
 | Beam on two clamped feet | 30 % | 2.3 % (480 × 160, experiment) | met, not yet certified |
 | Beam, clamped end and foot | 50 % | 4.2 % (960 × 320) | met |
 | Beam, both ends clamped | 70 % | 4.7 % (480 × 160) | met |
@@ -127,11 +127,21 @@ At 70 % the new starts gave the same design in three times the time, so they are
 
 Certified and checked with the code of this cycle: `beam.json` 3.28 %, `bridge.json` 2.83 %, `beam_half.json` 4.29 %, `clamped_half.json` 4.61 %, `beam_third.json` 5.34 % (22 min, 6.2 GB).
 
+**35. Can the finished design be improved directly by the certified upper bound?** No. Moving material from weakly to strongly stressed borders gained 0.01 points on 960 × 320. The shape is already optimal for its layout.
+
+**36. Is an exact solution needed for finer proof fields?** No, see ADR 0005. For the 960 × 320 beam at 30 % the upper bound falls from 7.27 % to 7.00 % after ten conjugate gradient steps on the halved elements; the exact solution gives 6.98 %. A second halving gives 6.88 %. The steps need 1.2 GB instead of more than 4 GB.
+
+**37. The same for the lower bound?** Yes. On 960 × 320 it reaches what direct solutions gave before, in a third of the time. The mean of the last rounds is better than the best single round (+0.03 %), as concavity suggests.
+
+**38. A mistake in between.** A faster way to distribute the material budget stopped too early and made the lower bound 2 % worse. The values were still valid bounds, so the checker could not notice; the comparison with the results of the day before did. The function now has its own tests.
+
+Certified and checked with the code of this cycle: `beam_third.json` 4.99 % (24 min), `beam_half.json` 4.05 %, `clamped_half.json` 4.41 %, `beam.json` 2.98 %, `bridge.json` 2.37 %.
+
 ## Open questions
 
-- The last 0.3 points at 30 %: a finer stress field for the upper bound would gain about 0.3 points (measured on 960 × 320), but needs more than 8 GB at 1920 × 640.
-- The tests take more than half an hour since the search for the translation became more thorough.
+- More margin at 30 % material, for example by a second halving where memory allows.
+- Several load cases: only simple tests so far, no fine-mesh result.
+- Realistic minimum member sizes: the examples allow very thin members. How large does the gap become with members that can be made?
 - Choose between starts by the certified upper bound instead of the finite-element value (entry 25)?
 - Starts for several load cases.
 - Beam with both ends clamped at 50 %: build in the case split of entry 20, or a finer mesh?
-- Evaluating the upper bound on a refined mesh would gain up to 0.3 points (entry 6). Is that worth the larger certificate?

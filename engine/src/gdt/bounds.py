@@ -30,6 +30,7 @@ from numpy.typing import NDArray
 
 from . import fem, topology
 from .fem import prolonged
+from .filling import fill
 from .setup import Problem, coarser
 
 FloatArray = NDArray[np.float64]
@@ -116,17 +117,8 @@ def lower_bound(problem: Problem, model: fem.Model) -> LowerBound:
             break
         # Optimality Criteria step for the convex problem (dc/dx_e = -E0 * energy_e)
         dc = np.maximum(e0 * energy[free], 1e-300)
-        lo, hi = 0.0, float(dc.max()) * 1e6
         xf = x[free]
-        new = xf
-        while (hi - lo) / (hi + lo + 1e-300) > 1e-9:
-            lam = 0.5 * (lo + hi)
-            cand = np.clip(xf * np.sqrt(dc / lam), np.maximum(X_MIN, xf - MOVE),
-                           np.minimum(1.0, xf + MOVE))
-            if cand.sum() > room:
-                lo = lam
-            else:
-                hi, new = lam, cand
+        new = fill(xf * np.sqrt(dc), np.maximum(X_MIN, xf - MOVE), np.minimum(1.0, xf + MOVE), room)
         x = x.copy()
         x[free] = new
     best.iterations = it

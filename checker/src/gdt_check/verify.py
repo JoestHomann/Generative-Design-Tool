@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import base64
 import math
-import zlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -144,16 +143,14 @@ def _check(cert: dict[str, Any], report: Report, library: dict[str, Any] | None)
     relaxed = cert["relaxed_design"]
     try:
         if "displacements" in relaxed:  # stated directly, so there is nothing to solve
-            us = [np.frombuffer(zlib.decompress(base64.b64decode(d)), dtype="<f8")
-                  for d in relaxed["displacements"]]
-            if len(us) != len(mesh.forces) or any(
-                    u.size != 2 * mesh.n_nodes or u[mesh.fixed].any() for u in us):
+            us = [shape.decode(d, 2 * mesh.n_nodes) for d in relaxed["displacements"]]
+            if len(us) != len(mesh.forces) or any(u[mesh.fixed].any() for u in us):
                 raise _Singular("the stated displacements do not fit the mesh and supports")
             lb, lb_res = fe.bound_from(us, max_solid), 0.0
         else:
             x_hat = _decode_floats(relaxed["data"], mesh.n_el)
             lb, lb_res = fe.lower_bound(x_hat, design_budget=max_solid)
-    except _Singular as exc:
+    except (_Singular, shape.ProofError) as exc:
         report.add("lower bound", False, f"relaxed design gives no solvable system ({exc})")
         return
     lb_claim = float(bounds["lower_bound_Nmm"])

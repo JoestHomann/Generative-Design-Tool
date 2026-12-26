@@ -24,6 +24,7 @@ from numpy.typing import NDArray
 from scipy.ndimage import gaussian_filter, zoom
 
 from . import fem, linsolve
+from .filling import fill
 from .setup import Problem
 
 FloatArray = NDArray[np.float64]
@@ -109,12 +110,8 @@ def _optimum(problem: Problem) -> tuple[FloatArray, FloatArray, FloatArray, Floa
         first, second = mean + radius, mean - radius
         angle = 0.5 * np.arctan2(2 * s[:, 2], s[:, 0] - s[:, 1])
         size = np.abs(first) + np.abs(second)
-        lo, hi = 0.0, float(size.max()) * 1e3
-        while hi - lo > 1e-9 * hi:
-            mid = 0.5 * (lo + hi)
-            lo, hi = ((mid, hi) if np.clip(size[usable] / mid, LOW, 1.0).sum() > room
-                      else (lo, mid))
-        density[usable] = np.clip(size[usable] / hi, LOW, 1.0)
+        ones = np.ones(int(usable.sum()))
+        density[usable] = fill(size[usable], LOW * ones, ones, room)
         share = np.clip(np.abs(first) / np.maximum(size, 1e-300), 0.01, 0.99)
         q = (1 - density) / density
         local = np.repeat(solid[None], n, axis=0)

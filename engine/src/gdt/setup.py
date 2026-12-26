@@ -268,6 +268,16 @@ def parse(raw: dict[str, Any], library: dict[str, Any],
                    preserved, keep_out, fixed, load_cases, settings, raw)
 
 
+def finer(problem: Problem) -> Problem:
+    """The same problem on a mesh with half the element size."""
+    raw = {**problem.raw, "mesh": {"nx": 2 * problem.nx, "ny": 2 * problem.ny}}
+    out = parse(raw, {}, problem.material)
+    out.preserved, out.keep_out = (np.repeat(np.repeat(
+        m.reshape(problem.ny, problem.nx), 2, axis=0), 2, axis=1).ravel()
+        for m in (problem.preserved, problem.keep_out))
+    return out
+
+
 def coarser(problem: Problem) -> Problem | None:
     """The same problem on a mesh with doubled element size, or None if the mesh, regions,
     loads or supports do not allow it."""
