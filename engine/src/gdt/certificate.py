@@ -171,10 +171,11 @@ def _faded_fields(bound: faded_bound.FadedBound, names: list[str]) -> dict[str, 
             "frame": "mirrored or transposed so that the side named above is on the left",
             "first_column": bound.stretch.first, "last_column": bound.stretch.last,
             "free_end": bound.stretch.free_end, "rollers": bound.stretch.rollers,
-            "load_cases": [
-                {"name": name, "kappa": encode_compressed(f.kappa), "alpha": f.alpha,
-                 "displacement": encode_compressed(u), "reference": encode_compressed(_rounded(q))}
-                for name, f, u, q in zip(names, bound.fades, bound.displacements, bound.references)]}
+            "translation": encode_compressed(bound.fade.entries),
+            "scales": bound.fade.scales.tolist(),
+            "reference": encode_compressed(_rounded(bound.reference)),
+            "load_cases": [{"name": name, "displacement": encode_compressed(u)}
+                           for name, u in zip(names, bound.displacements)]}
 
 
 def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]:

@@ -605,56 +605,62 @@ def _turned(g: FloatArray) -> FloatArray:
     return np.array([-g[1], g[0]])
 
 
-def _faded_loads(problem: Problem, edges: list[_Edge], stretch: faded_bound.Stretch
+def _faded_loads(problem: Problem, cases: list[list[_Edge]], stretch: faded_bound.Stretch
                  ) -> faded_bound.Loads:
-    nx, ny = problem.nx, problem.ny
-    out = faded_bound.Loads(np.zeros(nx, dtype=bool), np.zeros(nx), (0.0, 0.0), np.zeros(nx),
-                            np.zeros((nx, 2)), np.zeros((nx, 2)), np.zeros((nx, 2)))
-    start = (next(k for k, e in enumerate(edges) if not e.fix and edges[k - 1].fix)
-             if stretch.rollers else next(k for k, e in enumerate(edges) if e.a == (0, 0)))
-    total = np.sum([e.force for e in edges], axis=0)
-    p = {0: np.zeros((nx, 2)), ny: np.zeros((nx, 2))}   # on the lower and upper side
-    sides = [0.0, 0.0]
-    g, seen = np.zeros(2), set()
-    for e in edges[start:] + edges[:start]:             # counter-clockwise
+    """Follows P, the first-order fields of all load cases, around the envelope."""
+    nx, ny, size = problem.nx, problem.ny, 2 * len(cases)
+    out = faded_bound.Loads(np.zeros(nx, dtype=bool), np.zeros((nx, size, size)),
+                            np.zeros((2, size, size)), *(np.zeros((nx, size)) for _ in range(4)))
+    first = cases[0]
+    start = (next(k for k, e in enumerate(first) if not e.fix and first[k - 1].fix)
+             if stretch.rollers else next(k for k, e in enumerate(first) if e.a == (0, 0)))
+
+    def turned(forces: list[FloatArray]) -> FloatArray:
+        return np.concatenate([_turned(f) for f in forces])
+
+    totals = [np.sum([e.force for e in edges], axis=0) for edges in cases]
+    at = {0: np.zeros((nx, size)), ny: np.zeros((nx, size))}   # P on the lower and upper side
+    p, seen = np.zeros(size), set()
+    for k in [*range(start, len(first)), *range(start)]:       # counter-clockwise
+        together = [edges[k] for edges in cases]
+        e = together[0]
         column = min(e.a[0], e.b[0])
         level = e.a[0] != e.b[0]                        # on the lower or upper side
         if not stretch.rollers and (max(e.a[0], e.b[0]) <= stretch.first or (
                 column >= stretch.last and not stretch.free_end)):
             continue
         if not stretch.free_end and level and e.a[1] == ny and "top" not in seen:
-            g = np.zeros(2)                             # counted from the right, shifted below
+            p = np.zeros(size)                          # counted from the right, shifted below
             seen.add("top")
+        loaded = any(one.force.any() for one in together)
         if level:
-            p[e.a[1]][column] = _turned(g)
-            out.blocked[column] |= bool(e.fix) or bool(e.force.any())
-        area, force = 0.0, e.force
+            at[e.a[1]][column] = p
+            out.blocked[column] |= bool(e.fix) or loaded
+        area, step = np.zeros((size, size)), turned([one.force for one in together])
         if e.fix:
-            force = np.zeros(2)
+            step = np.zeros(size)
             if e.fix not in seen:
                 seen.add(e.fix)
-                force = np.array([-total[0], 0.0] if e.fix == "x" else [0.0, -total[1]])
-                area = float(g[0] * force[1] - g[1] * force[0])
-        elif force.any():
+                step = turned([np.array([-t[0], 0.0] if e.fix == "x" else [0.0, -t[1]])
+                               for t in totals])
+                area = np.outer(p, step)
+        elif loaded:
             for x, w in zip(_G, _W):
-                q, t = g + _cumulative(e, x), _traction(e, x)
-                area += w * float(q[0] * t[1] - q[1] * t[0])
+                area += w * np.outer(p + turned([_cumulative(one, x) for one in together]),
+                                     turned([_traction(one, x) for one in together]))
         if level:
             out.swept[column] += area
             if e.a[1] == ny and not stretch.free_end:
-                out.above[column] = -_turned(force)
+                out.above[column] = -step
         else:
-            sides[0 if column == 0 else 1] += area
-        g = g + force
-    out.sides = (sides[0], sides[1])
+            out.sides[0 if column == 0 else 1] += area
+        p = p + step
     if stretch.free_end:
-        out.end = p[ny] - p[0]
-        out.cross = p[0][:, 0] * out.end[:, 1] - p[0][:, 1] * out.end[:, 0]
+        out.start, out.end = at[0], at[ny] - at[0]
         return out
-    out.below = p[0]
-    # On the upper side p = c + (increments from the left) = c + T + (what was counted above).
-    shift = out.above.sum(axis=0)
-    out.swept -= shift[0] * out.above[:, 1] - shift[1] * out.above[:, 0]
+    out.below = at[0]
+    # On the upper side P = c + (increments from the left) = c + T + (what was counted above).
+    out.swept -= np.einsum("i,cj->cij", out.above.sum(axis=0), out.above)
     return out
 
 
@@ -662,8 +668,7 @@ def _faded_relaxation(problem: Problem, stretch: faded_bound.Stretch
                       ) -> faded_bound.Relaxation:
     """The faded relaxation of a problem already in its frame."""
     cases = boundary(problem)
-    return faded_bound.Relaxation(problem, stretch,
-                                  [_faded_loads(problem, edges, stretch) for edges in cases],
+    return faded_bound.Relaxation(problem, stretch, _faded_loads(problem, cases, stretch),
                                   lambda k, u: external_work(problem, cases[k], u))
 
 
@@ -692,42 +697,43 @@ def best_bound(problem: Problem, cases: list[list[_Edge]], nus: list[float], hal
             continue
         relaxation = _faded_relaxation(coarse, replace(stretch, first=stretch.first // factor,
                                                        last=stretch.last // factor))
-        fades = ([faded_bound.Fade(np.zeros(coarse.nx + 1), 1.0) for _ in cases]
-                 if stretch is nothing else relaxation.search([n - nu for n in nus]))
+        fade = (faded_bound.Fade(np.zeros((coarse.nx + 1, len(faded_bound.pairs(len(cases))))),
+                                 np.ones(2 * len(cases)))
+                if stretch is nothing else relaxation.search([n - nu for n in nus]))
         relaxation.restart()
-        bound = relaxation.evaluate(fades, faded_bound.REFERENCE_UPDATES)
+        bound = relaxation.evaluate(fade, faded_bound.REFERENCE_UPDATES)
         if bound is not None and (best is None or bound.value > best[0].value):
-            best = (bound, framed, coarse, relaxation, fades)
+            best = (bound, framed, coarse, relaxation, fade)
     if best is None:
         return None
-    result, framed, current, relaxation, fades = best
-    us = [c.u for c in relaxation.cases]
+    result, framed, current, relaxation, fade = best
+    u = relaxation.cases.u
     assert relaxation.density is not None
-    density = relaxation.density @ relaxation.cases[0].weights
+    density = relaxation.density @ relaxation.cases.weights
     while current.nx < framed.nx * 2 ** halvings:  # mesh by mesh, each from the last one
         nx, ny = current.nx, current.ny
         current = (_coarsened(framed, 4 * current.n_elements) if nx < framed.nx
                    else replace(finer(current), thickness=1.0))
         fine = _faded_relaxation(current, relaxation.stretch.scaled(2))
-        fades = [f.refined() for f in fades]
-        direct = current.n_elements <= DIRECT_ELEMENTS
+        fade = fade.refined()
+        direct = current.n_elements * len(cases) ** 2 <= DIRECT_ELEMENTS
         if direct:
             fine.start_from(relaxation)
         else:
             fine.take_references(relaxation)
         relaxation = fine
         if direct:
-            found = fine.polish(fades)
+            found = fine.polish(fade)
             if found is None or fine.density is None:
                 return None
-            result, us = found, [c.u for c in fine.cases]
-            density = fine.density @ fine.cases[0].weights
+            result, u = found, fine.cases.u
+            density = fine.density @ fine.cases.weights
             continue
-        us = [fem.prolonged(u, nx, ny) for u in us]
+        u = fem.prolonged(u, nx, ny)
         density = np.repeat(np.repeat(density, 2, axis=0), 2, axis=1)
         # the level is an energy per element, whose area is a quarter of the last one's
-        result, density = refine.improved_bound(fine, fades, us, density, result.level / 4)
-        us = result.displacements
+        result, density = refine.improved_bound(fine, fade, u, density, result.level / 4)
+        u = faded_bound.stacked(result.displacements)
     return result
 
 

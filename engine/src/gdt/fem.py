@@ -62,10 +62,10 @@ def element_dofs(nx: int, ny: int) -> NDArray[np.int64]:
 
 def prolonged(u: FloatArray, nx: int, ny: int) -> FloatArray:
     """The same bilinear displacement field on the mesh with half the element size."""
-    d = u.reshape(ny + 1, nx + 1, 2)
-    rows = np.empty((2 * ny + 1, nx + 1, 2))
+    d = u.reshape(ny + 1, nx + 1, -1)
+    rows = np.empty((2 * ny + 1, nx + 1, d.shape[2]))
     rows[::2], rows[1::2] = d, (d[:-1] + d[1:]) / 2
-    out = np.empty((2 * ny + 1, 2 * nx + 1, 2))
+    out = np.empty((2 * ny + 1, 2 * nx + 1, d.shape[2]))
     out[:, ::2], out[:, 1::2] = rows, (rows[:, :-1] + rows[:, 1:]) / 2
     return out.ravel()
 
@@ -85,7 +85,6 @@ class _Pattern:
     slot: NDArray[np.int64]  # position in the CSR data of each kept element-matrix entry
     element: NDArray[np.int64]
     unit_value: FloatArray
-    kept: NDArray[np.bool_]  # which element-matrix entries couple two free dofs
     indices: NDArray[np.int32]
     indptr: NDArray[np.int32]
     solver: linsolve.SpdSolver
@@ -121,7 +120,7 @@ class Model:
         keys, slot = np.unique(lo[keep] * free.size + hi[keep], return_inverse=True)
         self._pattern = _Pattern(
             nonempty.copy(), free, slot, np.repeat(elements, i.size)[keep],
-            np.tile(self.ke[i, j], elements.size)[keep], keep,
+            np.tile(self.ke[i, j], elements.size)[keep],
             (keys % max(free.size, 1)).astype(np.int32),
             np.searchsorted(keys // max(free.size, 1), np.arange(free.size + 1)).astype(np.int32),
             linsolve.SpdSolver())
@@ -147,21 +146,6 @@ class Model:
             u[p.free] = x[:, k]
             out.append(u)
         return Solution(out, worst)
-
-    def solve_columns(self, column_stiffness: FloatArray, density: FloatArray,
-                      rhs: FloatArray) -> FloatArray:
-        """Solve for one full-length right-hand side with element matrices that are sums over
-        ``column_stiffness`` (nx, values, 8, 8), weighted by ``density`` (ny, nx, values)."""
-        solid = density.any(axis=2).ravel()
-        p = self._structure(solid)
-        i, j = np.triu_indices(8)
-        entry = np.einsum("rcp,cpk->rck", density, column_stiffness[:, :, i, j]).reshape(-1, i.size)
-        values = entry[solid].ravel()[p.kept]
-        data = np.bincount(p.slot, weights=values, minlength=p.indices.size)
-        upper = sp.csr_matrix((data, p.indices, p.indptr), shape=(p.free.size, p.free.size))
-        u = np.zeros(self.problem.n_dofs)
-        u[p.free] = p.solver.solve(upper, rhs[p.free][:, None]).ravel()
-        return u
 
     def compliance(self, sol: Solution) -> float:
         return float(sum(w * f @ u for w, f, u in zip(self.weights, self.forces,

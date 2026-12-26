@@ -18,6 +18,8 @@ Goal: a certified gap of at most 5 % against every shape, for all typical setups
 | Beam, clamped end and foot | 50 % | 4.2 % (960 × 320) | met |
 | Beam, both ends clamped | 70 % | 4.7 % (480 × 160) | met |
 | Beam, both ends clamped | 50 % | 6.8 % (960 × 320) | open |
+| Clamped panel, two load cases | 50 % | 9.3 % (640 × 320) | open |
+| Beam on two clamped feet, two load cases | 50 % | 8.9 % (480 × 160) | open |
 
 ## Entries
 
@@ -148,10 +150,23 @@ Certified and checked with the code of this cycle: `beam_third.json` 4.99 % (24 
 
 Certified and checked with the code of this cycle: `beam_half_12mm.json` 4.73 %, `beam_third.json` 4.96 %, `beam.json` 2.97 %, `bridge.json` 2.37 %, `beam_half.json` 4.05 %, `clamped_half.json` 4.47 %.
 
+**43. Where is the gap with several load cases?** Mostly in the bound. At 50 % material it was 12.0 % (clamped panel, two load cases) and 9.2 % (bridge, two load positions). The optimum of the relaxed problem with layered materials lies 11.9 % and 8.1 % above the bound, so a better design could only win a small part.
+
+**44. Does a better translation per load case help?** Hardly: 1.7 % to 3.2 %, even if every point could choose its own. Coupling two cases by their mixed determinant added nothing.
+
+**45. Do antisymmetric couplings help?** Yes, see ADR 0007. In single points the bound rises from 0.956 to 0.987 of the layered optimum. A simplex search had first suggested that they bring nothing: it started at zero, where the bound is level by symmetry. A proper convex solution showed the gain.
+
+**46. How much of it remains with supports?** A small part. A coupling that is constant over the whole panel would raise the plain bound by 11 %, but it has to fade out towards the supports. Compared with separate translations the bound rises by 1.5 % to 2.2 % on fine meshes, and the gap falls to 9.6 % and 7.6 %.
+
+**47. Two mistakes in between.** The prototype first used weighted loads together with a weighted energy, which gave a wrong value. And the first comparison with the old code loaded the new engine by accident; it was repeated with a check of the loaded path.
+
+Certified and checked with the code of this cycle: `clamped_two_loads.json` 9.34 %, `bridge_two_loads.json` 8.91 %, `beam_half.json` 4.03 %. The other examples were not run again.
+
 ## Open questions
 
 - More margin at 30 % material, for example by a second halving where memory allows.
-- Several load cases: only simple tests so far, no fine-mesh result.
+- Several load cases: still 9 %. The cost of fading out the coupling at the supports takes most of the gain. Can it depend on y as well, or can the supports be treated better?
+- Couplings on rollers (ADR 0007)?
 - Minimum member sizes at 30 % material, and a minimum size for holes.
 - Choose between starts by the certified upper bound instead of the finite-element value (entry 25)?
 - Starts for several load cases.

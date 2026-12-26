@@ -98,10 +98,10 @@ def improved_airy(offset: FloatArray, basis: object, groups: int, element_dofs: 
     return _descend(lambda v: bt @ stiffness(b @ v), diagonal, y, residual, STRESS_STEPS)
 
 
-class _FineCase:
-    """One load case of the relaxation, evaluated in blocks of element rows."""
+class _FineCases:
+    """The load cases of the relaxation, evaluated in blocks of element rows."""
 
-    def __init__(self, case: faded_bound._Case, fade: Fade, u: FloatArray):
+    def __init__(self, case: faded_bound._Cases, fade: Fade, u: FloatArray):
         self.case, self.fade, self.u = case, fade, u
         self.nx, self.ny = case.nx, case.ny
         m = case.materials(fade)
@@ -110,7 +110,7 @@ class _FineCase:
         self.m = m
         self.constant = 0.0
         c = self.m.stiffness[faded_bound._CENTRE]
-        self.b = [faded_bound._strain_matrix(x, y) for x, y in faded_bound._GAUSS]
+        self.b = [faded_bound.strain_matrix(x, y, case.count) for x, y in faded_bound._GAUSS]
         self.ke = sum(0.25 * np.einsum("ka,cki,ib->cab", b, c, b) for b in self.b)
         self.cb = [np.einsum("cij,ib->cjb", c, b) for b in self.b]   # c symmetric
         self.c = c
@@ -123,15 +123,16 @@ class _FineCase:
             yield slice(start, min(start + size, self.ny))
 
     def gather(self, u: FloatArray, rows: slice) -> FloatArray:
-        d = u.reshape(self.ny + 1, self.nx + 1, 2)[rows.start:rows.stop + 1]
+        d = u.reshape(self.ny + 1, self.nx + 1, -1)[rows.start:rows.stop + 1]
         return np.concatenate([d[:-1, :-1], d[:-1, 1:], d[1:, 1:], d[1:, :-1]], axis=2)
 
     def scatter(self, out: FloatArray, rows: slice, f: FloatArray) -> None:
-        d = out.reshape(self.ny + 1, self.nx + 1, 2)[rows.start:rows.stop + 1]
-        d[:-1, :-1] += f[..., 0:2]
-        d[:-1, 1:] += f[..., 2:4]
-        d[1:, 1:] += f[..., 4:6]
-        d[1:, :-1] += f[..., 6:8]
+        d = out.reshape(self.ny + 1, self.nx + 1, -1)[rows.start:rows.stop + 1]
+        n = d.shape[2]
+        d[:-1, :-1] += f[..., :n]
+        d[:-1, 1:] += f[..., n:2 * n]
+        d[1:, 1:] += f[..., 2 * n:3 * n]
+        d[1:, :-1] += f[..., 3 * n:]
 
     def _loads(self, rows: slice) -> tuple[FloatArray, FloatArray]:
         lower, upper, _ = self.case.prestrain(self.fade, self.m, rows)
@@ -179,44 +180,40 @@ class _FineCase:
         out = np.empty((*ue.shape[:2], len(grid), len(grid)))
         for a, x in enumerate(grid):
             for b, y in enumerate(grid):
-                d = ue @ faded_bound._strain_matrix(x, y).T - (lower * (1 - y) + upper * y)
+                d = ue @ faded_bound.strain_matrix(x, y, self.case.count).T - (lower * (1 - y) + upper * y)
                 out[:, :, a, b] = np.einsum("rci,cij,rcj->rc", d, self.m.stiffness[a], d,
                                             optimize=True)
         return out
 
 
-def improved_bound(fine: Relaxation, fades: list[Fade], us: list[FloatArray],
-                   density: FloatArray, level: float) -> tuple[FadedBound, FloatArray]:
-    """The best bound found from displacements ``us`` and densities (ny, nx) taken over from a
+def improved_bound(fine: Relaxation, fade: Fade, u: FloatArray, density: FloatArray,
+                   level: float) -> tuple[FadedBound, FloatArray]:
+    """The best bound found from displacements ``u`` and densities (ny, nx) taken over from a
     coarser mesh, and the densities to go on with."""
-    problem = fine.problem
-    cases = [_FineCase(c, f, u) for c, f, u in zip(fine.cases, fades, us)]
-    free = ~problem.fixed
-    best = _bound(fine, cases, fades, level)
+    cases = _FineCases(fine.cases, fade, u)
+    free = ~faded_bound.stacked([fine.problem.fixed] * fine.cases.count)
+    best = _bound(fine, cases, fade, level)
     kept = density
-    mean = [np.zeros_like(u) for u in us]
+    mean = np.zeros_like(u)
     for k in range(ROUNDS):
-        for c in cases:
-            c.improve(density, free)
-        found = _bound(fine, cases, fades, best.level)
+        cases.improve(density, free)
+        found = _bound(fine, cases, fade, best.level)
         if found.value > best.value:
             best, kept = found, density
         if k >= ROUNDS - AVERAGED:
-            for m, c in zip(mean, cases):
-                m += c.u / AVERAGED
+            mean += cases.u / AVERAGED
         density = _updated(fine, cases, density)
     # The rounds end up swinging around the optimum. The bound is concave in the displacements,
     # so their mean is at least as good as the rounds are on average, and usually better.
-    for m, c in zip(mean, cases):
-        c.u = m
-    found = _bound(fine, cases, fades, best.level)
+    cases.u = mean
+    found = _bound(fine, cases, fade, best.level)
     return (found if found.value > best.value else best), kept
 
 
-def _updated(fine: Relaxation, cases: list[_FineCase], density: FloatArray) -> FloatArray:
+def _updated(fine: Relaxation, cases: _FineCases, density: FloatArray) -> FloatArray:
     energy = np.empty_like(density)
-    for rows in cases[0].blocks():
-        energy[rows] = sum(c.case.weight * c.energy(rows) for c in cases)
+    for rows in cases.blocks():
+        energy[rows] = cases.energy(rows)
     free = fine.active & fine.usable
     if not free.any() or fine.room >= free.sum():
         return density
@@ -227,24 +224,21 @@ def _updated(fine: Relaxation, cases: list[_FineCase], density: FloatArray) -> F
     return out
 
 
-def _bound(fine: Relaxation, cases: list[_FineCase], fades: list[Fade],
-           level: float) -> FadedBound:
+def _bound(fine: Relaxation, cases: _FineCases, fade: Fade, level: float) -> FadedBound:
     """The certified expression at the best of several levels near ``level``."""
     levels = level * (1 + LEVELS)
     solid, over = 0.0, np.zeros(levels.size)
     weights = faded_bound._WEIGHTS
-    for rows in cases[0].blocks():
-        samples = np.sum([c.case.weight * c.samples(rows) for c in cases], axis=0)
+    for rows in cases.blocks():
+        samples = cases.samples(rows)
         solid += float(np.sum(samples[fine.preserved[rows]] * weights))
         inside = samples[fine.usable[rows]]
         inside = inside[inside.max(axis=(1, 2)) > levels[0]]
         over += [float(np.sum(np.maximum(inside - v, 0.0) * weights)) for v in levels]
     spent = levels * fine.room + over
     k = int(np.argmin(spent))
-    known = sum(c.case.weight * (2 * fine.work(i, c.u) + c.constant + c.case.loads.known(f))
-                for i, (c, f) in enumerate(zip(cases, fades)))
-    return FadedBound(float(known) - solid - float(spent[k]), fine.stretch, list(fades),
-                      float(levels[k]), [c.u for c in cases],
-                      [c.case.reference[:, np.diff(f.kappa) != 0] for c, f in zip(cases, fades)])
-
-
+    us = faded_bound.split(cases.u, fine.cases.count)
+    known = (2 * sum(fine.work(i, u) for i, u in enumerate(us)) + cases.constant
+             + fine.cases.loads.known(fade))
+    return FadedBound(float(known) - solid - float(spent[k]), fine.stretch, fade,
+                      float(levels[k]), us, fine.cases.reference[:, fade.varying()])
