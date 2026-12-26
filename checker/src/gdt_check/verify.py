@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import math
+import zlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -140,9 +141,18 @@ def _check(cert: dict[str, Any], report: Report, library: dict[str, Any] | None)
     report.add("upper bound", _close(ub, ub_claim),
                f"recomputed {ub:.10g} N mm, certificate {ub_claim:.10g} N mm")
 
-    x_hat = _decode_floats(cert["relaxed_design"]["data"], mesh.n_el)
+    relaxed = cert["relaxed_design"]
     try:
-        lb, lb_res = fe.lower_bound(x_hat, design_budget=max_solid)
+        if "displacements" in relaxed:  # stated directly, so there is nothing to solve
+            us = [np.frombuffer(zlib.decompress(base64.b64decode(d)), dtype="<f8")
+                  for d in relaxed["displacements"]]
+            if len(us) != len(mesh.forces) or any(
+                    u.size != 2 * mesh.n_nodes or u[mesh.fixed].any() for u in us):
+                raise _Singular("the stated displacements do not fit the mesh and supports")
+            lb, lb_res = fe.bound_from(us, max_solid), 0.0
+        else:
+            x_hat = _decode_floats(relaxed["data"], mesh.n_el)
+            lb, lb_res = fe.lower_bound(x_hat, design_budget=max_solid)
     except _Singular as exc:
         report.add("lower bound", False, f"relaxed design gives no solvable system ({exc})")
         return
@@ -457,8 +467,12 @@ class _FE:
 
     def lower_bound(self, x_hat: FArr, design_budget: int) -> tuple[float, float]:
         """min over the relaxed feasible set of sum_k w_k (2 f_k.u_k - sum_e y_e E0 u_e.k0.u_e)."""
-        m = self.mesh
         us, res = self._solve(np.clip(x_hat, 0.0, 1.0))
+        return self.bound_from(us, design_budget), res
+
+    def bound_from(self, us: list[FArr], design_budget: int) -> float:
+        """The same bound for given displacements; it holds for any that respect the supports."""
+        m = self.mesh
         work = 0.0
         energy = np.zeros(m.n_el)
         for w, f, u in zip(m.weights, m.forces, us):
@@ -468,4 +482,4 @@ class _FE:
         free = ~m.preserved & ~m.keep_out
         room = max(design_budget - int(m.preserved.sum()), 0)
         best_free = np.sort(energy[free])[::-1][:room].sum()
-        return float(work - energy[m.preserved].sum() - best_free), res
+        return float(work - energy[m.preserved].sum() - best_free)

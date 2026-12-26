@@ -91,10 +91,13 @@ def _project_grad(xt: FloatArray, beta: float) -> FloatArray:
 
 def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
         stages: tuple[tuple[float, float], ...] = STAGES,
-        start: FloatArray | None = None) -> OptimizerResult:
-    """Optimize, from a uniform density or from ``start`` (densities between 0 and 1)."""
+        start: FloatArray | None = None,
+        active: NDArray[np.bool_] | None = None) -> OptimizerResult:
+    """Optimize, from a uniform density or from ``start`` (densities between 0 and 1).
+    Elements outside ``active`` stay empty and are left out of the equations."""
     n = problem.n_elements
-    free = problem.free
+    solvable = np.ones(n, dtype=bool) if active is None else active | problem.preserved
+    free = problem.free & solvable
     e0 = problem.material.youngs_modulus_MPa
     e_min = E_MIN_RATIO * e0
     filt = DensityFilter(problem)
@@ -111,7 +114,7 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
         xt = filt.forward(xd)
         xp = _project(xt, beta)
         xp[problem.preserved] = 1.0
-        xp[problem.keep_out] = 0.0
+        xp[problem.keep_out | ~solvable] = 0.0
         return xt, xp
 
     stage, since_stage = 0, 0
@@ -133,15 +136,15 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
             it += 1
             since_stage += 1
             xt, xp = physical(x, beta)
-            sol = model.solve(e_min + xp ** penalty * (e0 - e_min))
+            sol = model.solve((e_min + xp ** penalty * (e0 - e_min)) * solvable)
             compliance = model.compliance(sol)
             energy = model.element_energy(sol)
             dc_p = -penalty * xp ** (penalty - 1) * (e0 - e_min) * energy
             dp = _project_grad(xt, beta)
             dc_t = dc_p * dp
             dv_t = np.ones(n) * dp
-            dc_t[problem.preserved | problem.keep_out] = 0.0
-            dv_t[problem.preserved | problem.keep_out] = 0.0
+            dc_t[~free] = 0.0
+            dv_t[~free] = 0.0
             dc_x = filt.transpose(dc_t)
             dv_x = filt.transpose(dv_t)
             dc_x = np.minimum(dc_x, 0.0)

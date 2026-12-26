@@ -6,13 +6,13 @@ Goal: a certified gap of at most 5 % against every shape, for all typical setups
 
 | Case | Material | Best certified gap | Target |
 | --- | --- | --- | --- |
-| Beam on rollers | 70 % | 3.5 % (480 × 160) | met |
-| Beam on rollers | 50 % | 4.6 % (960 × 320) | met |
-| Beam on rollers | 30 % | 7.3 % (960 × 320) | open |
+| Beam on rollers | 70 % | 3.3 % (480 × 160) | met |
+| Beam on rollers | 50 % | 4.3 % (960 × 320) | met |
+| Beam on rollers | 30 % | 5.3 % (1920 × 640) | open |
 | Clamped panel | 70 % | 4.3 % (480 × 240) | met |
 | Clamped panel | 50 % | 4.6 % (1280 × 640) | met |
 | Clamped panel | 30 % | 10.0 % (960 × 480, experiment) | open |
-| Beam on two clamped feet | 50 % | 2.9 % (480 × 160) | met |
+| Beam on two clamped feet | 50 % | 2.8 % (480 × 160) | met |
 | Beam on two clamped feet | 30 % | 2.3 % (480 × 160, experiment) | met, not yet certified |
 | Beam, clamped end and foot | 50 % | 4.2 % (960 × 320) | met |
 | Beam, both ends clamped | 70 % | 4.7 % (480 × 160) | met |
@@ -109,11 +109,29 @@ At 70 % the new starts gave the same design in three times the time, so they are
 
 **26. A crash on fine meshes.** With 30 % material on 960 × 320 the solver reached a relative residual of 1.006e-10 instead of 1e-10, and the engine crashed. One step of iterative refinement did not lower it; it is the limit of double precision for such meshes. The limit is now 1e-9 (NFR-04). The margin of the bounds (1e-7) covers this, and an inaccurate solve is reported instead of crashing.
 
+**27. Does 1920 × 640 fit into 8 GB?** Yes, after two changes. Nodes inside holes no longer enter the equations of the stress field (960 × 320: 1.3 GB instead of 3.3 GB, setup in under 1 s instead of 16 s). On fine meshes the optimizer only solves within 8 elements of the previous design. With 30 % material the gap fell from 7.3 % to 5.9 % (with the old lower bound).
+
+**28. Is a closer bar spacing better on fine meshes?** No. Judged by the certified upper bound on 960 × 320: 0.22 of the height gives 7.3 %, all others between 0.15 and 0.32 give 7.9 % to 9.4 %.
+
+**29. Where does the lower bound lose accuracy?** For the beam on rollers mostly under the load: 1.7 of 3.2 points at 30 % material lie in the first tenth of the length. For clamped parts the loss is small (1.4 points at 30 %).
+
+**30. Does a translation that varies along the part help?** Yes on rollers, see ADR 0004: 0.3 to 0.4 points on fine meshes. The map promised up to 2.2 points; the cost of changing the translation takes most of that. No on clamped parts.
+
+**31. Densities on 2 × 2 blocks against checkerboards?** No, much worse (the bound falls by 5 % to 12 %).
+
+**32. Densities at sample points inside each element?** Yes. The relaxed problem then maximizes exactly what is certified: +1.2 % on 60 × 20, +0.5 % on 120 × 40, +0.2 % on 240 × 80. Used on small meshes. On finer meshes with one density per element, too many iterations make the bound worse, so they stop early.
+
+**33. Which method finds the profile?** A quasi-Newton method failed on the kinks. A proximal bundle method works, but only with accurate inner solutions (entry 32).
+
+**34. What the checker found.** The new checker derives the boundary terms from the stress field alone. It rejected the first roller certificates: the engine let the translation vary beside the roller, because the load on the opposite side had overwritten the mark. Fixed.
+
+Certified and checked with the code of this cycle: `beam.json` 3.28 %, `bridge.json` 2.83 %, `beam_half.json` 4.29 %, `clamped_half.json` 4.61 %, `beam_third.json` 5.34 % (22 min, 6.2 GB).
+
 ## Open questions
 
+- The last 0.3 points at 30 %: a finer stress field for the upper bound would gain about 0.3 points (measured on 960 × 320), but needs more than 8 GB at 1920 × 640.
+- The tests take more than half an hour since the search for the translation became more thorough.
 - Choose between starts by the certified upper bound instead of the finite-element value (entry 25)?
 - Starts for several load cases.
-- 30 % on finer meshes: leave out the empty elements to save memory. The stress field on a mesh twice as fine needs more than 8 GB at 960 × 320.
 - Beam with both ends clamped at 50 %: build in the case split of entry 20, or a finer mesh?
-- 30 % material: finer meshes, or a better bound? For the beam the bound alone leaves about 2.5 points.
 - Evaluating the upper bound on a refined mesh would gain up to 0.3 points (entry 6). Is that worth the larger certificate?

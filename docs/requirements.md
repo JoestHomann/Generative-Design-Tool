@@ -213,7 +213,7 @@ For aerospace parts the floating-point version is enough. Its error is many orde
 
 | ID | Risk | Mitigation |
 | --- | --- | --- |
-| R1 | The lower bound is too loose to show a ≤ 5 % gap. | Largely resolved for statically determinate rollers (ADR 0001) for supports on one side of the envelope (ADR 0002) and for a stretch between supports (ADR 0003). At 50 % material the beam meets 5 % on a 960 × 320 mesh and the clamped panel on 1280 × 640. Open: beams clamped at both ends with 50 % material (6.8 %), and designs with 30 % material or less (beam on rollers: 7.3 %). |
+| R1 | The lower bound is too loose to show a ≤ 5 % gap. | Largely resolved for statically determinate rollers (ADR 0001) for supports on one side of the envelope (ADR 0002) and for a stretch between supports (ADR 0003), with a translation that varies along the part (ADR 0004). At 50 % material the beam meets 5 % on a 960 × 320 mesh and the clamped panel on 1280 × 640. Open: beams clamped at both ends with 50 % material (6.8 %), and designs with 30 % material or less (beam on rollers: 5.3 %). |
 | R2 | 8 GB VRAM limits model size and resolution for ML training. | Start at 128 × 64 resolution. Use resolution-free models (NITO-style) or mixed precision if needed. |
 | R3 | The ML warm start brings no measurable speed-up. | The benchmark (FR-17) decides. The tool works without ML (NFR-02, NFR-06). |
 

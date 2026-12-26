@@ -103,8 +103,10 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
                        "added to the upper bound and subtracted from the lower bound",
     })
     cert["relaxed_design"] = {
-        "encoding": "float64 little-endian, base64",
-        "data": encode_floats(lb.relaxed_design),
+        **({"encoding": "float64 little-endian, zlib, base64",
+            "displacements": [encode_compressed(u) for u in lb.displacements]} if lb.taken_over
+           else {"encoding": "float64 little-endian, base64",
+                 "data": encode_floats(lb.relaxed_design)}),
         "relaxed_compliance_Nmm": lb.relaxed_compliance,
         "iterations": lb.iterations,
     }
@@ -154,10 +156,9 @@ def _faded_fields(bound: faded_bound.FadedBound) -> dict[str, Any]:
     return {"method": "faded translation", "level": bound.level, "left_side": bound.stretch.side,
             "frame": "mirrored or transposed so that the side named above is on the left",
             "first_column": bound.stretch.first, "last_column": bound.stretch.last,
-            "free_end": bound.stretch.free_end,
+            "free_end": bound.stretch.free_end, "rollers": bound.stretch.rollers,
             "load_cases": [
-                {"kappa": f.kappa, "ramp_columns": f.ramp, "far_ramp_columns": f.far_ramp,
-                 "alpha": f.alpha,
+                {"kappa": encode_compressed(f.kappa), "alpha": f.alpha,
                  "displacement": encode_compressed(u), "reference": encode_compressed(q)}
                 for f, u, q in zip(bound.fades, bound.displacements, bound.references)]}
 
@@ -180,7 +181,7 @@ def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]
     ub = sum(lc.weight * e for lc, e in zip(problem.load_cases, energies)) / scale
     low, plain = shape_bounds.best_lower_bound(problem, cases)
     lb = low.scaled_value / scale
-    faded = shape_bounds.best_faded_bound(problem, cases)
+    faded = shape_bounds.best_faded_bound(problem, cases, low.nu)
     if faded is not None and faded.value / scale <= lb:
         faded = None
     if faded is not None:

@@ -15,7 +15,7 @@ from dataclasses import replace
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import binary_dilation, gaussian_filter
 
 from . import binarize, fem, laminate, optimizer, setup
 from .binarize import Binary
@@ -30,6 +30,8 @@ LAMINATE_ELEMENTS = 5_000          # mesh for the micro-structured part
 SPACINGS = (0.15, 0.22, 0.3)       # from bar to bar, relative to the shorter side
 SINGLE_SPACING = 0.22              # used alone if the first mesh is the last and not small
 PROMISING = 1.1                    # refine designs up to this much softer than the best one
+BAND_ELEMENTS = 100_000            # finer meshes only solve near the last mesh's members,
+BAND = 8                           # up to this many elements away from them
 START_BLUR = 1.2                   # in elements of the finer mesh
 START_RANGE = (0.02, 0.98)         # the update rule cannot revive elements at exactly zero
 
@@ -56,9 +58,10 @@ def design(problem: Problem, model: fem.Model,
     small = base.n_elements <= SECOND_SCHEDULE_ELEMENTS
 
     def attempt(level: Problem, level_model: fem.Model, start: NDArray[np.float64] | None,
-                stages: tuple[tuple[float, float], ...]) -> tuple[OptimizerResult, Binary]:
+                stages: tuple[tuple[float, float], ...],
+                active: NDArray[np.bool_] | None = None) -> tuple[OptimizerResult, Binary]:
         nonlocal done
-        result = optimizer.run(level, level_model, shifted, stages, start)
+        result = optimizer.run(level, level_model, shifted, stages, start, active)
         done += result.iterations
         return result, binarize.binarize(level, level_model, result.density)
 
@@ -87,8 +90,14 @@ def design(problem: Problem, model: fem.Model,
         refined = []
         for result, own in candidates:
             if own.compliance <= limit and not interrupted:
-                refined.append(attempt(level, level_model, _softened(
-                    _refined(result.density, level), level), optimizer.STAGES_REFINE))
+                source, active = _refined(result.density, level), None
+                if level.n_elements > BAND_ELEMENTS and own.feasible:
+                    # the 0/1 design is connected, so its surroundings can be solved alone
+                    source = _refined(own.design.astype(float), level)
+                    active = binary_dilation(source.reshape(level.ny, level.nx) > 0.5,
+                                             np.ones((3, 3)), iterations=BAND).ravel()
+                refined.append(attempt(level, level_model, _softened(source, level),
+                                       optimizer.STAGES_REFINE, active))
                 interrupted = refined[-1][0].interrupted
         best, binary = _stiffest(refined)
         candidates = [(best, binary)]

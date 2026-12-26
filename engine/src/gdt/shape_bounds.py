@@ -55,7 +55,7 @@ SAMPLES = 5            # sample points per element direction for the energy inte
 SEARCH_ELEMENTS = 5000  # nu' is searched on a coarsened mesh of about this size
 FADED_SEARCH_ELEMENTS = 1500
 STRETCHES = 3           # support-free stretches that are tried, longest first
-REFINED_UPDATES = 2     # of the reference field on each finer mesh
+SOLVE_ELEMENTS = 500_000   # finer meshes take over the displacements of the next coarser one
 NU_LIMIT = 0.95
 RELAXED_ITERATIONS = 60
 RELAXED_TOL = 1e-3
@@ -250,7 +250,9 @@ class _AirySpace:
         self.edges = edges
         void = topology.components(~design, self.nx, self.ny)
         self.groups = int(np.max(void, initial=-1)) + 1
-        self.owner: dict[int, tuple[int, FloatArray]] = {}
+        # group whose affine function gives phi at a node (-1: none), and the known part there
+        self.owner = np.full((self.nx + 1) * (self.ny + 1), -1, dtype=np.int64)
+        self.known = np.zeros((self.owner.size, 4))
         self._pending: list[tuple[dict[int, FloatArray], float]] = []
         self._free_boundary()
         self._voids(void)
@@ -287,27 +289,26 @@ class _AirySpace:
     def _own(self, p: tuple[int, int], group: int, phi: float, g: FloatArray, shear: float,
              e: _Edge) -> None:
         twist = shear if e.tangent[0] != 0 else -shear
-        self.owner[self.node(p)] = (group, np.array([phi, -g[1], g[0], twist]))
+        self.owner[self.node(p)] = group
+        self.known[self.node(p)] = [phi, -g[1], g[0], twist]
 
     def _voids(self, void: NDArray[np.int64]) -> None:
-        linked = set()
-        for e in np.flatnonzero(void >= 0):
-            i, j, group = int(e) % self.nx, int(e) // self.nx, int(void[e])
-            for p in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)):
-                node = self.node(p)
-                if node not in self.owner:
-                    self.owner[node] = (group, np.zeros(4))
-                    continue
-                other, known = self.owner[node]
-                if other == group:
-                    continue
-                if known[3] != 0:
-                    raise NotApplicable("a load acts where the design has no material")
-                if (group, other) not in linked:
-                    linked.add((group, other))
-                    for q in range(3):
-                        a = _affine(*p)[q]
-                        self._equal({group: a, other: -a}, float(known[q]))
+        elements = np.flatnonzero(void >= 0)
+        lower_left = elements // self.nx * (self.nx + 1) + elements % self.nx
+        nodes = np.concatenate([lower_left + k for k in (0, 1, self.nx + 1, self.nx + 2)])
+        groups = np.tile(void[elements], 4)
+        fresh = self.owner[nodes] < 0
+        self.owner[nodes[fresh]] = groups[fresh]
+        shared = self.owner[nodes] != groups
+        nodes, groups = nodes[shared], groups[shared]
+        if np.any(self.known[nodes, 3] != 0):
+            raise NotApplicable("a load acts where the design has no material")
+        pairs, first = np.unique(np.stack([groups, self.owner[nodes]]), axis=1, return_index=True)
+        for (void_group, other), node in zip(pairs.T.tolist(), nodes[first].tolist()):
+            basis = _affine(node % (self.nx + 1), node // (self.nx + 1))
+            for q in range(3):
+                self._equal({void_group: basis[q], other: -basis[q]},
+                            float(self.known[node, q]))
 
     def _rollers(self) -> None:
         n = len(self.edges)
@@ -328,7 +329,7 @@ class _AirySpace:
             if not ends:
                 raise NotApplicable("a roller lies between two other supports")
             end = ends[0]
-            group, known = self.owner[self.node(end)]
+            group, known = int(self.owner[self.node(end)]), self.known[self.node(end)]
             # no tangential reaction: normal derivative constant; no normal reaction: phi linear
             dofs = ([2, 3] if horizontal else [1, 3]) if holds_normal else \
                    ([0, 1] if horizontal else [0, 2])
@@ -336,8 +337,8 @@ class _AirySpace:
                 value = np.array([known[0] + known[1] * (p[0] - end[0])
                                   + known[2] * (p[1] - end[1]), known[1], known[2], 0.0])
                 node, basis = self.node(p), _affine(*p)
-                if node in self.owner:
-                    other, theirs = self.owner[node]
+                if self.owner[node] >= 0:
+                    other, theirs = int(self.owner[node]), self.known[node]
                     if other != group:
                         for q in dofs:
                             if q < 3:
@@ -370,40 +371,57 @@ class _AirySpace:
         n0 = solid // self.nx * (self.nx + 1) + solid % self.nx
         nodes = np.stack([n0, n0 + 1, n0 + self.nx + 2, n0 + self.nx + 1], axis=1)
         self.element_dofs = (4 * nodes[:, :, None] + np.arange(4)).reshape(solid.size, 16)
-        self.offset = np.zeros(4 * (self.nx + 1) * (self.ny + 1))
-        rows: list[int] = []
-        cols: list[int] = []
-        vals: list[float] = []
-        count = null.shape[1]
-
-        def tie(dof: int, group: int, known: float, basis: FloatArray) -> None:
-            self.offset[dof] = known + float(basis @ fixed[3 * group:3 * group + 3])
-            weights = basis @ null[3 * group:3 * group + 3]
-            for m in np.flatnonzero(weights):
-                rows.append(dof)
-                cols.append(int(m))
-                vals.append(float(weights[m]))
-
-        used = np.zeros((self.nx + 1) * (self.ny + 1), dtype=bool)
+        used = np.zeros(self.owner.size, dtype=bool)
         used[nodes.ravel()] = True
-        for node in range(used.size):
-            p = (node % (self.nx + 1), node // (self.nx + 1))
-            if node in self.owner:
-                group, known = self.owner[node]
-                basis = _affine(*p)
-                for q in range(4):
-                    tie(4 * node + q, group, float(known[q]), basis[q])
-            elif used[node]:
-                entry = self.partial.get(node, {})
-                for q in range(4):
-                    if q in entry:
-                        tie(4 * node + q, *entry[q])
-                    else:
-                        rows.append(4 * node + q)
-                        cols.append(count)
-                        vals.append(1.0)
-                        count += 1
-        self.basis = sp.csr_matrix((vals, (rows, cols)), shape=(self.offset.size, count))
+        self.fixed, self.null = fixed.reshape(-1, 3), null.reshape(self.groups, 3, -1)
+
+        # rows of nodes in the void are left out: they do not enter the energy (see field)
+        owned = np.flatnonzero(used & (self.owner >= 0))
+        tied = [(4 * owned + q, self.owner[owned], self.known[owned, q],
+                 self._affine_rows(owned, q)) for q in range(4)]
+        for node, entry in self.partial.items():
+            if used[node]:
+                tied += [(np.array([4 * node + q]), np.array([group]), np.array([known]),
+                          basis[None]) for q, (group, known, basis) in entry.items()]
+        self.offset = np.zeros(4 * self.owner.size)
+        rows, cols, vals = [], [], []
+        for dofs, groups, known, basis in tied:
+            self.offset[dofs] = known + np.sum(basis * self.fixed[groups], axis=1)
+            weights = np.einsum("nk,nkm->nm", basis, self.null[groups])
+            r, c = np.nonzero(weights)
+            rows.append(dofs[r])
+            cols.append(c)
+            vals.append(weights[r, c])
+        unknown = np.repeat(used & (self.owner < 0), 4)
+        for node, entry in self.partial.items():
+            unknown[[4 * node + q for q in entry]] = False
+        rows.append(np.flatnonzero(unknown))
+        count = null.shape[1]
+        cols.append(count + np.arange(rows[-1].size))
+        vals.append(np.ones(rows[-1].size))
+        self.basis = sp.csr_matrix(
+            (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+            shape=(self.offset.size, count + rows[-1].size))
+
+    def _affine_rows(self, nodes: NDArray[np.int64], q: int) -> FloatArray:
+        """Row q of _affine for many nodes."""
+        out = np.zeros((nodes.size, 3))
+        if q == 0:
+            out[:, 0] = 1.0
+            out[:, 1], out[:, 2] = nodes % (self.nx + 1), nodes // (self.nx + 1)
+        elif q < 3:
+            out[:, q] = 1.0
+        return out
+
+    def field(self, y: FloatArray) -> FloatArray:
+        """All nodal dofs for the unknowns y, including nodes inside the void."""
+        phi: FloatArray = self.offset + self.basis @ y
+        affine = self.fixed + self.null @ y[:self.null.shape[2]]
+        owned = np.flatnonzero(self.owner >= 0)
+        for q in range(4):
+            phi[4 * owned + q] = self.known[owned, q] + np.sum(
+                self._affine_rows(owned, q) * affine[self.owner[owned]], axis=1)
+        return phi
 
 
 def equilibrated_airy(problem: Problem, design: BoolArray, edges: list[_Edge],
@@ -421,8 +439,7 @@ def equilibrated_airy(problem: Problem, design: BoolArray, edges: list[_Edge],
     del k
     reduced.sort_indices()
     y = linsolve.SpdSolver().solve(reduced, rhs)
-    phi: FloatArray = space.offset + space.basis @ np.asarray(y).ravel()
-    return phi
+    return space.field(np.asarray(y).ravel())
 
 
 def airy_energy(problem: Problem, design: BoolArray, phi: FloatArray, nu: float) -> float:
@@ -569,52 +586,86 @@ def lower_bound(problem: Problem, cases: list[list[_Edge]], nus: list[float]) ->
     return LowerBound(value, nus, level, displacements, determinants)
 
 
+def _turned(g: FloatArray) -> FloatArray:
+    """p = grad(Airy) from the accumulated force G."""
+    return np.array([-g[1], g[0]])
+
+
 def _faded_loads(problem: Problem, edges: list[_Edge], stretch: faded_bound.Stretch
                  ) -> faded_bound.Loads:
-    first, last = stretch.first, stretch.last
-    limits = [last - first, last - first]
-    parts: dict[str, tuple[FloatArray, float]] = {}
-    start = next(k for k, e in enumerate(edges) if e.a == (0, 0))
-    for e in edges[start:] + edges[:start]:  # lower side, right side, upper side, left side
-        lo, hi = sorted((e.a[0], e.b[0]))
-        if e.fix or not e.force.any() or hi <= first or (lo >= last and not stretch.free_end):
+    nx, ny = problem.nx, problem.ny
+    out = faded_bound.Loads(np.zeros(nx, dtype=bool), np.zeros(nx), (0.0, 0.0), np.zeros(nx),
+                            np.zeros((nx, 2)), np.zeros((nx, 2)), np.zeros((nx, 2)))
+    start = (next(k for k, e in enumerate(edges) if not e.fix and edges[k - 1].fix)
+             if stretch.rollers else next(k for k, e in enumerate(edges) if e.a == (0, 0)))
+    total = np.sum([e.force for e in edges], axis=0)
+    p = {0: np.zeros((nx, 2)), ny: np.zeros((nx, 2))}   # on the lower and upper side
+    sides = [0.0, 0.0]
+    g, seen = np.zeros(2), set()
+    for e in edges[start:] + edges[:start]:             # counter-clockwise
+        column = min(e.a[0], e.b[0])
+        level = e.a[0] != e.b[0]                        # on the lower or upper side
+        if not stretch.rollers and (max(e.a[0], e.b[0]) <= stretch.first or (
+                column >= stretch.last and not stretch.free_end)):
             continue
-        if lo < hi:
-            limits = [min(limits[0], lo - first), min(limits[1], last - hi)]
-        side = "all" if stretch.free_end else "lower" if e.a[1] == e.b[1] == 0 else "upper"
-        g, area = parts.get(side, (np.zeros(2), 0.0))
-        for x, w in zip(_G, _W):
-            p, t = g + _cumulative(e, x), _traction(e, x)
-            area += w * float(p[0] * t[1] - p[1] * t[0])
-        parts[side] = (g + e.force, area)
-    nothing = (np.zeros(2), 0.0)
+        if not stretch.free_end and level and e.a[1] == ny and "top" not in seen:
+            g = np.zeros(2)                             # counted from the right, shifted below
+            seen.add("top")
+        if level:
+            p[e.a[1]][column] = _turned(g)
+            out.blocked[column] |= bool(e.fix) or bool(e.force.any())
+        area, force = 0.0, e.force
+        if e.fix:
+            force = np.zeros(2)
+            if e.fix not in seen:
+                seen.add(e.fix)
+                force = np.array([-total[0], 0.0] if e.fix == "x" else [0.0, -total[1]])
+                area = float(g[0] * force[1] - g[1] * force[0])
+        elif force.any():
+            for x, w in zip(_G, _W):
+                q, t = g + _cumulative(e, x), _traction(e, x)
+                area += w * float(q[0] * t[1] - q[1] * t[0])
+        if level:
+            out.swept[column] += area
+            if e.a[1] == ny and not stretch.free_end:
+                out.above[column] = -_turned(force)
+        else:
+            sides[0 if column == 0 else 1] += area
+        g = g + force
+    out.sides = (sides[0], sides[1])
     if stretch.free_end:
-        g, area = parts.get("all", nothing)
-        return faded_bound.Loads(np.array([-g[1], g[0]]), area, *limits)
-    (lower, area_lower), (upper, area_upper) = (parts.get(s, nothing) for s in ("lower", "upper"))
-    b, t = np.array([-lower[1], lower[0]]), np.array([upper[1], -upper[0]])
-    return faded_bound.Loads(t + b, area_lower + area_upper + float(b[0] * t[1] - b[1] * t[0]),
-                             *limits)
+        out.end = p[ny] - p[0]
+        out.cross = p[0][:, 0] * out.end[:, 1] - p[0][:, 1] * out.end[:, 0]
+        return out
+    out.below = p[0]
+    # On the upper side p = c + (increments from the left) = c + T + (what was counted above).
+    shift = out.above.sum(axis=0)
+    out.swept -= shift[0] * out.above[:, 1] - shift[1] * out.above[:, 0]
+    return out
 
 
 def _faded_relaxation(problem: Problem, stretch: faded_bound.Stretch
-                      ) -> faded_bound.Relaxation | None:
-    """The faded relaxation of a problem already in its frame, or None if loads leave no room
-    for the ramps."""
+                      ) -> faded_bound.Relaxation:
+    """The faded relaxation of a problem already in its frame."""
     cases = boundary(problem)
-    loads = [_faded_loads(problem, edges, stretch) for edges in cases]
-    if any(own.max_ramp < 2 or (not stretch.free_end and own.max_far_ramp < 2) for own in loads):
-        return None
-    return faded_bound.Relaxation(problem, stretch, loads,
+    return faded_bound.Relaxation(problem, stretch,
+                                  [_faded_loads(problem, edges, stretch) for edges in cases],
                                   lambda k, u: external_work(problem, cases[k], u))
 
 
-def best_faded_bound(problem: Problem, cases: list[list[_Edge]]) -> faded_bound.FadedBound | None:
-    """The best bound with a translation that fades out towards the supports."""
-    best: tuple[float, Problem, faded_bound.Relaxation, list[faded_bound.Fade]] | None = None
-    unit = replace(problem, thickness=1.0)
-    for stretch in faded_bound.stretches(problem, [(e.a, e.b) for e in cases[0] if e.fix]
-                                         )[:STRETCHES]:
+def best_faded_bound(problem: Problem, cases: list[list[_Edge]],
+                     nus: list[float] | None = None) -> faded_bound.FadedBound | None:
+    """The best bound with a translation that varies over the envelope. ``nus`` are good
+    constant translations, if the supports are statically determinate rollers."""
+    best: tuple[float, Problem, Problem, faded_bound.Relaxation, list[faded_bound.Fade]] | None
+    best, result = None, None
+    if all(determinant_integral(edges) is not None for edges in cases):
+        side = "left" if problem.nx >= problem.ny else "bottom"  # vary along the longer side
+        options = [faded_bound.Stretch(side, 0, max(problem.nx, problem.ny), True, True)]
+    else:
+        options = faded_bound.stretches(problem, [(e.a, e.b) for e in cases[0] if e.fix]
+                                        )[:STRETCHES]
+    for stretch in options:
         framed = replace(faded_bound.problem_in_frame(problem, stretch.side), thickness=1.0)
         coarse = _coarsened(framed, FADED_SEARCH_ELEMENTS)
         factor = framed.nx // coarse.nx
@@ -622,29 +673,27 @@ def best_faded_bound(problem: Problem, cases: list[list[_Edge]]) -> faded_bound.
             continue
         relaxation = _faded_relaxation(coarse, replace(stretch, first=stretch.first // factor,
                                                        last=stretch.last // factor))
-        if relaxation is None:
-            continue
-        fades = relaxation.search()
+        nu = problem.material.poissons_ratio
+        fades = relaxation.search([n - nu for n in nus or [nu] * len(cases)])
         relaxation.restart()
         bound = relaxation.evaluate(fades, faded_bound.REFERENCE_UPDATES)
         if bound is not None and (best is None or bound.value > best[0]):
-            best, unit = (bound.value, coarse, relaxation, fades), framed
-            result = bound
+            best, result = (bound.value, framed, coarse, relaxation, fades), bound
     if best is None:
         return None
-    _, current, relaxation, fades = best
-    while current.nx < unit.nx:  # mesh by mesh, each from the last one
-        current = _coarsened(unit, 4 * current.n_elements)
+    _, framed, current, relaxation, fades = best
+    while current.nx < framed.nx:  # mesh by mesh, each from the last one
+        current = _coarsened(framed, 4 * current.n_elements)
         finer = _faded_relaxation(current, relaxation.stretch.scaled(2))
-        if finer is None:
-            return None
-        fades = [replace(f, ramp=2 * f.ramp, far_ramp=2 * f.far_ramp) for f in fades]
-        finer.start_from(relaxation)
+        fades = [f.refined() for f in fades]
+        if current.n_elements > SOLVE_ELEMENTS:
+            result = finer.adopt(relaxation, fades)
+        else:
+            finer.start_from(relaxation)
+            result = finer.polish(fades)
         relaxation = finer
-        found = relaxation.evaluate(fades, REFINED_UPDATES)
-        if found is None:
+        if result is None:
             return None
-        result = found
     return result
 
 
