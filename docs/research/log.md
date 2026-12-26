@@ -8,7 +8,8 @@ Goal: a certified gap of at most 5 % against every shape, for all typical setups
 | --- | --- | --- | --- |
 | Beam on rollers | 70 % | 3.0 % (480 × 160) | met |
 | Beam on rollers | 50 % | 4.1 % (960 × 320) | met |
-| Beam on rollers | 30 % | 4.99 % (1920 × 640) | met, just |
+| Beam on rollers, members of at least 12 mm | 50 % | 4.7 % (960 × 320) | met |
+| Beam on rollers | 30 % | 4.96 % (1920 × 640) | met, just |
 | Clamped panel | 70 % | 4.3 % (480 × 240) | met |
 | Clamped panel | 50 % | 4.4 % (1280 × 640) | met |
 | Clamped panel | 30 % | 10.0 % (960 × 480, experiment) | open |
@@ -137,11 +138,21 @@ Certified and checked with the code of this cycle: `beam.json` 3.28 %, `bridge.j
 
 Certified and checked with the code of this cycle: `beam_third.json` 4.99 % (24 min), `beam_half.json` 4.05 %, `clamped_half.json` 4.41 %, `beam.json` 2.98 %, `bridge.json` 2.37 %.
 
+**39. Does the design keep the minimum member size?** Not before this cycle, see ADR 0006. The filter alone left up to 10 % of the material too thin.
+
+**40. How much does a minimum size cost?** Surprisingly little. With the filter alone the gap grows from 5.7 % (4 mm) to 6.2 % (24 mm, 7.5 % of the height). Keeping the size strictly costs about half a point at 12 mm. With 12 mm the certified gap is 4.73 % on 960 × 320.
+
+**41. Is it best to optimize the thinned part to the end?** No. A finish with the actual part gains 0.5 to 1.5 points, but makes 1 % to 3 % of the material too thin again. Thickening those places costs little. Adding layers of elements left ragged borders, and discs around the wrong middle points left lumps; discs along the middle line of the whole part work. Repeating the finish once gained another 0.35 points.
+
+**42. Two faster steps.** Large filters use the FFT, and the search for the volume needs about 8 filter calls instead of 50.
+
+Certified and checked with the code of this cycle: `beam_half_12mm.json` 4.73 %, `beam_third.json` 4.96 %, `beam.json` 2.97 %, `bridge.json` 2.37 %, `beam_half.json` 4.05 %, `clamped_half.json` 4.47 %.
+
 ## Open questions
 
 - More margin at 30 % material, for example by a second halving where memory allows.
 - Several load cases: only simple tests so far, no fine-mesh result.
-- Realistic minimum member sizes: the examples allow very thin members. How large does the gap become with members that can be made?
+- Minimum member sizes at 30 % material, and a minimum size for holes.
 - Choose between starts by the certified upper bound instead of the finite-element value (entry 25)?
 - Starts for several load cases.
 - Beam with both ends clamped at 50 %: build in the case split of entry 20, or a finer mesh?

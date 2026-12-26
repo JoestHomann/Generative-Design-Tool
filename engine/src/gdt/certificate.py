@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._version import __version__ as _version
-from . import bounds, faded_bound, fem, linsolve, setup, shape_bounds, topology
+from . import bounds, faded_bound, fem, linsolve, members, setup, shape_bounds, topology
 from .binarize import Binary
 from .optimizer import OptimizerResult
 from .setup import Problem
@@ -74,6 +74,9 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
             "volume_fraction": n_solid / problem.n_elements,
             "mass_kg": mass,
             "removed_islands": binary.removed_islands,
+            "min_member_size_mm": problem.min_member_size,
+            "share_below_min_member_size": float(
+                members.too_thin(problem, design).sum() / max(n_solid, 1)),
         },
         "optimizer": None if opt is None else {
             "method": "SIMP (penalty raised from 1 to 3), density filter, Heaviside "

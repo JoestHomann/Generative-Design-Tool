@@ -21,4 +21,5 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `densities_at_points.py`, `inner_solver.py`, `profile_search.py` | Solving the relaxation, and the translation's profile |
 | `polish_by_upper_bound.py` | Improving a design by the certified upper bound |
 | `stress_field_refinement.py`, `lower_bound_refinement.py`, `refinement_settings.py` | Proof fields on finer meshes |
+| `member_sizes.py`, `finish_schedules.py` | Gap and true member widths for minimum sizes; ways to finish a design |
 | `pic.py` | Pictures of designs |

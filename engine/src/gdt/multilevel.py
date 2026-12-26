@@ -17,7 +17,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import binary_dilation, gaussian_filter
 
-from . import binarize, fem, laminate, optimizer, setup
+from . import binarize, fem, laminate, members, optimizer, setup
 from .binarize import Binary
 from .optimizer import OptimizerResult, Progress
 from .setup import Problem
@@ -32,6 +32,8 @@ SINGLE_SPACING = 0.22              # used alone if the first mesh is the last an
 PROMISING = 1.1                    # refine designs up to this much softer than the best one
 BAND_ELEMENTS = 100_000            # finer meshes only solve near the last mesh's members,
 BAND = 8                           # up to this many elements away from them
+FINISHES = 4                       # repeated while the design gets stiffer by at least
+FINISH_TOLERANCE = 3e-4            # this share
 START_BLUR = 1.2                   # in elements of the finer mesh
 START_RANGE = (0.02, 0.98)         # the update rule cannot revive elements at exactly zero
 
@@ -104,7 +106,29 @@ def design(problem: Problem, model: fem.Model,
         level_model.release()
     if interrupted and len(levels) > 1:
         binary = binarize.binarize(problem, model, best.density)
-    return replace(best, iterations=done, interrupted=interrupted), binary
+    elif not interrupted and binary.feasible and optimizer.resolves_members(problem):
+        for _ in range(FINISHES):
+            before = binary.compliance
+            best, binary, steps = _finished(problem, model, best, binary, shifted)
+            done += steps
+            if binary.compliance > before * (1 - FINISH_TOLERANCE):
+                break
+    return replace(best, iterations=done, interrupted=interrupted or best.interrupted), binary
+
+
+def _finished(problem: Problem, model: fem.Model, best: OptimizerResult, binary: Binary,
+              progress: Progress) -> tuple[OptimizerResult, Binary, int]:
+    """The thinned part settled members that are wide enough. Now optimize the actual part from
+    there, and thicken the places that became slightly too thin. Also returns the iterations."""
+    start = _softened(binary.design.astype(float), problem)
+    result = optimizer.run(problem, model, progress, optimizer.STAGES_FINISH, start, thinned=False)
+    rough = binarize.binarize(problem, model, result.density)
+    if not rough.feasible or result.interrupted:
+        return replace(best, interrupted=result.interrupted), binary, result.iterations
+    design = members.thickened(problem, rough.design, result.density)
+    final = binarize.checked(problem, model, design)
+    better = final.feasible and final.compliance < binary.compliance
+    return (result, final, result.iterations) if better else (best, binary, result.iterations)
 
 
 def _stiffest(candidates: list[tuple[OptimizerResult, Binary]]) -> tuple[OptimizerResult, Binary]:
