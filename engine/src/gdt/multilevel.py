@@ -4,9 +4,9 @@ A coarse mesh is cheap and settles where the members go. Several designs compete
 from a uniform density and, for a single load case, some drawn from the best micro-structured
 part with different bar spacings (laminate.py). The promising ones are refined once, and the
 stiffest goes on. Each finer mesh starts from that design, sharpens it and adds thinner members
-where they help. This is faster than starting on
-the fine mesh and also gives stiffer designs. It only affects which design is found: the
-certificate is computed on the finest mesh and does not depend on how the design came about.
+where they help. This is faster than starting on the fine mesh and also gives stiffer designs.
+It only affects which design is found: the certificate is computed on the finest mesh and does
+not depend on how the design came about.
 """
 
 from __future__ import annotations
@@ -23,11 +23,15 @@ from .optimizer import OptimizerResult, Progress
 from .setup import Problem
 
 BASE_ELEMENTS = 20_000             # the first mesh has at most this many elements if possible
+FINE_BASE_ELEMENTS = 60_000        # the same for little material on a very fine mesh: there more
+FINE_BASE_FROM = 600_000           # and thinner bars pay off, which a coarse mesh cannot show
+FINE_BASE_BUDGET = 0.4
 SECOND_SCHEDULE_ELEMENTS = 10_000  # up to this size the first mesh tries both schedules
 COARSE_MEMBER_ELEMENTS = 2.5       # member size on the coarser meshes, in their elements
 LAMINATE_BUDGET = 0.6              # with more material these starts bring nothing
 LAMINATE_ELEMENTS = 5_000          # mesh for the micro-structured part
 SPACINGS = (0.15, 0.22, 0.3)       # from bar to bar, relative to the shorter side
+FINE_SPACINGS = (0.13, 0.16, 0.2)  # on the finer first mesh
 SINGLE_SPACING = 0.22              # used alone if the first mesh is the last and not small
 PROMISING = 1.1                    # refine designs up to this much softer than the best one
 BAND_ELEMENTS = 100_000            # finer meshes only solve near the last mesh's members,
@@ -43,7 +47,8 @@ def design(problem: Problem, model: fem.Model,
     """The optimizer's result on the problem's mesh and the binary design made from it.
     ``max_iterations`` applies to each mesh. Stopping early returns the best design so far."""
     levels = [problem]
-    while levels[-1].n_elements > BASE_ELEMENTS:
+    many_bars = problem.n_elements >= FINE_BASE_FROM and problem.budget <= FINE_BASE_BUDGET
+    while levels[-1].n_elements > (FINE_BASE_ELEMENTS if many_bars else BASE_ELEMENTS):
         coarse = setup.coarser(levels[-1])
         if coarse is None:
             break
@@ -72,9 +77,10 @@ def design(problem: Problem, model: fem.Model,
     if small:
         starts.append((None, optimizer.STAGES_PENALTY_FIRST))
     if not candidates[0][0].interrupted:
+        spacings = (FINE_SPACINGS if many_bars
+                    else SPACINGS if small or len(levels) > 1 else (SINGLE_SPACING,))
         starts += [(_softened(d, base), optimizer.STAGES_REFINE)
-                   for d in _laminates(base, SPACINGS if small or len(levels) > 1
-                                       else (SINGLE_SPACING,))]
+                   for d in _laminates(base, spacings)]
     for start, stages in starts:
         if candidates[-1][0].interrupted:
             break

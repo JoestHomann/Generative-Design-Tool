@@ -41,7 +41,7 @@ from scipy.spatial import Delaunay
 
 from . import faded_bound, fem, linsolve, shape_bounds
 from .faded_bound import Fade, FadedBound, Passed, Relaxation, Stretch
-from .setup import Problem
+from .setup import Problem, finer
 from .shape_bounds import Carried
 
 FloatArray = NDArray[np.float64]
@@ -143,7 +143,7 @@ class _Cover:
         # work and loads are those of the finest mesh, where shear loads fade out at their ends
         self.finest = framed
         for _ in range(halvings):
-            self.finest = replace(shape_bounds.finer(self.finest), thickness=1.0)
+            self.finest = replace(finer(self.finest), thickness=1.0)
         self.finest_fade = fade
         while len(self.finest_fade.entries) <= self.finest.nx:
             self.finest_fade = self.finest_fade.refined()

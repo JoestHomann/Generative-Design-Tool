@@ -625,8 +625,9 @@ def _faded_loads(problem: Problem, cases: list[list[_Edge]], stretch: faded_boun
                  ) -> faded_bound.Loads:
     """Follows P, the first-order fields of all load cases, around the envelope."""
     nx, ny, size = problem.nx, problem.ny, 2 * len(cases)
+    known, rise, below, above = np.zeros((4, nx, size))
     out = faded_bound.Loads(np.zeros(nx, dtype=bool), np.zeros((nx, size, size)),
-                            np.zeros((2, size, size)), *(np.zeros((nx, size)) for _ in range(4)))
+                            np.zeros((2, size, size)), known, rise, below, above)
     first = cases[0]
     start = (next(k for k, e in enumerate(first) if not e.fix and first[k - 1].fix)
              if stretch.rollers else next(k for k, e in enumerate(first) if e.a == (0, 0)))

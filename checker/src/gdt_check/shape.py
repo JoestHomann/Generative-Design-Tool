@@ -513,7 +513,7 @@ class _Relaxed:
                         "cij,rcj->rci", self.flexibility[ix], strain))
             total += (float(np.sum(np.maximum(density[free[rows]] - level, 0.0) * trapezoid))
                       + float(np.sum(density[self.preserved[rows]] * trapezoid)))
-        return total
+        return float(total)
 
 
 def _coarser(mask: BArr, parts: int) -> BArr:
