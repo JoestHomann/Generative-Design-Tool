@@ -61,6 +61,14 @@ def binarize(problem: Problem, model: fem.Model, density: NDArray[np.float64]) -
     return best
 
 
+def checked(problem: Problem, model: fem.Model, design: NDArray[np.bool_]) -> Binary:
+    """A given design with its feasibility and compliance on the mesh."""
+    out = clean(problem, design)
+    if out.feasible:
+        out.compliance = _compliance_if_solvable(problem, model, out.design)
+    return out
+
+
 def _without_corner_contacts(problem: Problem, design: NDArray[np.bool_],
                              density: NDArray[np.float64]) -> NDArray[np.bool_]:
     """Fill the denser empty element at every corner contact and every element under a
@@ -94,14 +102,14 @@ def _without_corner_contacts(problem: Problem, design: NDArray[np.bool_],
         if excess == 0:
             break
         j, i = e // nx + 1, e % nx + 1
-        if _is_removable(grid[j - 1:j + 2, i - 1:i + 2]):
+        if is_removable(grid[j - 1:j + 2, i - 1:i + 2]):
             grid[j, i] = False
             excess -= 1
     out: NDArray[np.bool_] = grid[1:-1, 1:-1].ravel().copy()
     return out
 
 
-def _is_removable(patch: NDArray[np.bool_]) -> bool:
+def is_removable(patch: NDArray[np.bool_]) -> bool:
     """True if emptying the centre of a 3 x 3 patch keeps its solid edge neighbours
     connected through the patch and leaves no corner contact."""
     ring = [patch[0, 0], patch[0, 1], patch[0, 2], patch[1, 2], patch[2, 2], patch[2, 1],
