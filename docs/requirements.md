@@ -135,7 +135,7 @@ Priorities use MoSCoW: **M** must, **S** should, **C** could, **W** won't (this 
 | FR-05b | The tool shall let the user add custom materials with the same properties, saved with the problem setup. | A9 | S |
 | FR-06 | The tool shall validate a setup before running and report each problem found: missing supports or rigid-body motion, loads inside keep-out regions, a budget smaller than the preserved volume, a budget below what any connecting design needs where detectable. | A7 | M |
 | FR-07 | The tool shall save and load the complete problem setup in a versioned, human-readable file format. | A8 | S |
-| FR-08 | The tool shall solve the minimum-compliance problem with a density-based method (SIMP) with a density filter enforcing a minimum member size. | B1, B2 | M |
+| FR-08 | The tool shall solve the minimum-compliance problem with a density-based method (SIMP) with a density filter enforcing a minimum member size (kept if it spans at least three elements, and measured in the report; ADR 0006). | B1, B2 | M |
 | FR-09 | The tool shall report progress per iteration (iteration count, compliance, volume, change) and allow the run to be stopped. | B1, B4 | M |
 | FR-10 | The tool shall convert the optimized density field into a binary design and keep only the binary design as the result. | B3 | M |
 | FR-11 | The binary design shall be feasible: volume ≤ budget, preserved elements solid, keep-out elements empty, and a connected load path from every load to the supports. | B3, D1 | M |
@@ -213,7 +213,7 @@ For aerospace parts the floating-point version is enough. Its error is many orde
 
 | ID | Risk | Mitigation |
 | --- | --- | --- |
-| R1 | The lower bound is too loose to show a ≤ 5 % gap. | Largely resolved for statically determinate rollers (ADR 0001) for supports on one side of the envelope (ADR 0002) and for a stretch between supports (ADR 0003). At 50 % material the beam meets 5 % on a 960 × 320 mesh and the clamped panel on 1280 × 640. Open: beams clamped at both ends with 50 % material (6.8 %), and designs with 30 % material or less (beam on rollers: 7.3 %). |
+| R1 | The lower bound is too loose to show a ≤ 5 % gap. | Largely resolved for statically determinate rollers (ADR 0001) for supports on one side of the envelope (ADR 0002) and for a stretch between supports (ADR 0003), with a translation that varies along the part (ADR 0004). At 50 % material the beam meets 5 % on a 960 × 320 mesh and the clamped panel on 1280 × 640. With 30 % material the beam on rollers meets it on 1920 × 640 (4.96 %), and the beam with members of at least 12 mm at 50 % (4.73 %). Open: beams clamped at both ends with 50 % material (6.8 %), clamped parts with 30 %, and less than 30 %. |
 | R2 | 8 GB VRAM limits model size and resolution for ML training. | Start at 128 × 64 resolution. Use resolution-free models (NITO-style) or mixed precision if needed. |
 | R3 | The ML warm start brings no measurable speed-up. | The benchmark (FR-17) decides. The tool works without ML (NFR-02, NFR-06). |
 

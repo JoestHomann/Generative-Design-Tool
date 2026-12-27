@@ -53,6 +53,8 @@ def markdown(cert: dict[str, Any]) -> str:
         f"| Material used | {d['solid_elements']} of {d['max_solid_elements']} allowed elements "
         f"({100 * d['volume_fraction']:.1f} % of the envelope) |",
         f"| Mass | {d['mass_kg']:.4g} kg |",
+        f"| Material thinner than the minimum member size ({d['min_member_size_mm']:g} mm) | "
+        f"{100 * d['share_below_min_member_size']:.2f} % (measured, not part of the proof) |",
     ]
     lines += _shape_rows(cert["shape_bounds"])
     if b["status"] == "certified":

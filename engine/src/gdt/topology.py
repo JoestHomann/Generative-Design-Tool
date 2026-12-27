@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.ndimage import label
 
 
 EDGE_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -25,21 +26,10 @@ def components(solid: NDArray[np.bool_], nx: int, ny: int,
                corners: bool = False) -> NDArray[np.int64]:
     """Label connected groups of solid elements (-1 for empty elements). Elements connect
     through shared edges, and also through shared corner nodes if ``corners``."""
-    label = np.full(nx * ny, -1, dtype=np.int64)
-    current = 0
-    for start in np.flatnonzero(solid):
-        if label[start] >= 0:
-            continue
-        stack = [int(start)]
-        label[start] = current
-        while stack:
-            e = stack.pop()
-            for n in neighbours(e, nx, ny, corners):
-                if solid[n] and label[n] < 0:
-                    label[n] = current
-                    stack.append(n)
-        current += 1
-    return label
+    around = np.ones((3, 3)) if corners else np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]])
+    found, _ = label(solid.reshape(ny, nx), structure=around)
+    out: NDArray[np.int64] = found.ravel().astype(np.int64) - 1
+    return out
 
 
 def nodes_of(elements: NDArray[np.int64], nx: int) -> NDArray[np.int64]:
@@ -53,7 +43,7 @@ def support_rank(nodes: NDArray[np.int64], fixed: NDArray[np.bool_], nx: int, h:
     """Rank of the rigid-body constraints the fixed dofs of these nodes impose (3 = held)."""
     nnx = nx + 1
     rows = []
-    for n in nodes:
+    for n in nodes[fixed[2 * nodes] | fixed[2 * nodes + 1]]:
         x, y = (n % nnx) * h, (n // nnx) * h
         if fixed[2 * n]:
             rows.append([1.0, 0.0, -y])

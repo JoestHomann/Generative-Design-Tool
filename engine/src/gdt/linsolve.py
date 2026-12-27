@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import numpy as np
@@ -46,6 +47,8 @@ class SpdSolver:
         try:
             if self._pardiso is None:
                 self._pardiso = pypardiso.PyPardisoSolver(mtype=_SPD)
+                # finding the library takes half a second, so remember where it is
+                os.environ.setdefault("PYPARDISO_MKL_RT", self._pardiso.libmkl._name)
                 self._call(_ANALYSE, upper, np.zeros_like(b))
             return self._call(_FACTOR_AND_SOLVE, upper, b)
         except PyPardisoError as exc:

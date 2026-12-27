@@ -202,21 +202,28 @@ def test_shape_proofs_pass(shape_certificates: dict[str, dict[str, Any]], name: 
     assert "shape proof: lower bound" in {c.name for c in report.checks}
 
 
-def test_oblique_case_uses_a_nonzero_determinant_integral(
-        shape_certificates: dict[str, dict[str, Any]]) -> None:
-    case = shape_certificates["oblique load"]["shape_bounds"]["load_cases"][0]
-    assert abs(case["determinant_integral_N2"]) > 1e5
-    assert case["proof_poissons_ratio"] != 0.33
+def test_supports_all_around_leave_the_plain_relaxation() -> None:
+    """Without a stretch free of supports the translation is zero; the proof still holds."""
+    setup = clamped_panel_on("left", 0.5)
+    w, h = 80.0, 40.0
+    setup["supports"] += [
+        {"x_mm": x, "y_mm": y, "width_mm": 4.0, "height_mm": 0.0, "fix": "xy"}
+        for y in (0.0, h) for x in np.arange(4.0, w, 4.0).tolist()]
+    cert = json.loads(json.dumps(gdt.optimize(setup).certificate))
+    assert cert["shape_bounds"]["status"] == "certified"
+    assert gdt_check.check(cert).passed
 
 
 def edit_field(field: str, change: Callable[[np.ndarray], None]
                ) -> Callable[[dict[str, Any]], None]:
     def apply(c: dict[str, Any]) -> None:
         proof = c["shape_bounds"]
-        holder, key = (proof["airy"], 0) if field == "airy" else (proof["load_cases"][0], field)
-        x = np.frombuffer(zlib.decompress(base64.b64decode(holder[key])), dtype="<f8").copy()
+        holder, key = ((proof["airy"], 0) if field == "airy" else (proof, field)
+                       if field in proof else (proof["load_cases"][0], field))
+        planes = np.frombuffer(zlib.decompress(base64.b64decode(holder[key])), dtype=np.uint8)
+        x = np.frombuffer(planes.reshape(8, -1).T.tobytes(), dtype="<f8").copy()
         change(x)
-        holder[key] = base64.b64encode(zlib.compress(x.tobytes())).decode()
+        holder[key] = gdt.certificate.encode_compressed(x)
     return apply
 
 
@@ -250,12 +257,35 @@ def test_tampered_shape_proof_fails(shape_certificates: dict[str, dict[str, Any]
         report.summary()
 
 
+def wiggle(x: np.ndarray) -> None:
+    x[1] += 0.01  # beside the load at the left end of the upper side
+
+
+PROFILE_TAMPERING = {
+    "lower bound raised": scale(["shape_bounds", "lower_bound_Nmm"], 1.005),
+    "varies beside the load": edit_field("translation", wiggle),
+    "translation too strong": edit_field("translation", lambda x: x.__imul__(1.8)),
+    "reference moved": edit_field("reference", move_supports),
+    "stress field scaled": edit_field("airy", lambda x: x.__imul__(0.9)),
+}
+
+
+@pytest.mark.parametrize("tamper", sorted(PROFILE_TAMPERING))
+def test_tampered_profile_on_rollers_fails(shape_certificates: dict[str, dict[str, Any]],
+                                           tamper: str) -> None:
+    cert = copy.deepcopy(shape_certificates["rollers"])
+    assert cert["shape_bounds"]["rollers"]
+    PROFILE_TAMPERING[tamper](cert)
+    report = gdt_check.check(cert)
+    assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
+        report.summary()
+
+
 FADED_TAMPERING = {
     "lower bound raised": scale(["shape_bounds", "lower_bound_Nmm"], 1.01),
-    "translation too strong": lambda c: c["shape_bounds"]["load_cases"][0].__setitem__(
-        "kappa", 0.7),
-    "ramp shortened": lambda c: c["shape_bounds"]["load_cases"][0].__setitem__(
-        "ramp_columns", 1),
+    "translation too strong": edit_field("translation", lambda x: x.__imul__(1.2)),
+    "translation at the support": edit_field("translation", lambda x: x.__iadd__(0.1)),
+    "claimed to be rollers": lambda c: c["shape_bounds"].__setitem__("rollers", True),
     "wrong side": lambda c: c["shape_bounds"].__setitem__("left_side", "bottom"),
     "reference moved": edit_field("reference", move_supports),
     "supports moved": edit_field("displacement", move_supports),
@@ -266,7 +296,7 @@ FADED_TAMPERING = {
 def test_tampered_faded_proof_fails(shape_certificates: dict[str, dict[str, Any]],
                                     tamper: str) -> None:
     cert = copy.deepcopy(shape_certificates["clamped right"])
-    assert cert["shape_bounds"]["method"] == "faded translation"
+    assert not cert["shape_bounds"]["rollers"]
     FADED_TAMPERING[tamper](cert)
     report = gdt_check.check(cert)
     assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
@@ -276,8 +306,8 @@ def test_tampered_faded_proof_fails(shape_certificates: dict[str, dict[str, Any]
 BRIDGE_TAMPERING = {
     "claimed to have a free end": lambda c: c["shape_bounds"].__setitem__("free_end", True),
     "stretch covers a support": lambda c: c["shape_bounds"].__setitem__("last_column", 57),
-    "second ramp dropped": lambda c: c["shape_bounds"]["load_cases"][0].__setitem__(
-        "far_ramp_columns", 0),
+    "second ramp dropped": edit_field("translation",
+                                      lambda x: x.__setitem__(slice(40, None), x[30])),
     "lower bound raised": scale(["shape_bounds", "lower_bound_Nmm"], 1.005),
     "sideways load changed": lambda c: c["setup"]["load_cases"][0]["loads"][0].__setitem__(
         "fx_N", 100.0),
@@ -307,3 +337,86 @@ def test_tampered_bridge_proof_fails(bridge_certificates: dict[str, dict[str, An
     report = gdt_check.check(cert)
     assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
         report.summary()
+
+
+def two_loads(raw: dict[str, Any], fx: float, fy: float) -> dict[str, Any]:
+    raw = copy.deepcopy(raw)
+    first = raw["load_cases"][0]
+    raw["load_cases"] = [first, {**first, "name": "second", "loads": [
+        {**first["loads"][0], "fx_N": fx, "fy_N": fy}]}]
+    return raw
+
+
+# free entries of W for two load cases: 01, 02, 03, 12, 13, 23
+def turn_coupling(x: np.ndarray) -> None:
+    x.reshape(-1, 6)[:, 1:5] *= -1.0
+
+
+COUPLED_TAMPERING = {
+    "lower bound raised": scale(["shape_bounds", "lower_bound_Nmm"], 1.005),
+    "coupling turned round": edit_field("translation", turn_coupling),
+    "translation too strong": edit_field("translation", lambda x: x.__imul__(1.5)),
+    "scales changed": lambda c: c["shape_bounds"]["scales"].__setitem__(0, 1e3),
+    "negative scale": lambda c: c["shape_bounds"]["scales"].__setitem__(1, -1.0),
+    "scale missing": lambda c: c["shape_bounds"]["scales"].pop(),
+    "reference moved": edit_field("reference", move_supports),
+    "second load changed": lambda c: c["setup"]["load_cases"][1]["loads"][0].__setitem__(
+        "fx_N", 2100.0),
+    "weight changed": lambda c: c["setup"]["load_cases"][1].__setitem__("weight", 0.9),
+}
+
+
+@pytest.fixture(scope="module")
+def coupled_certificate() -> dict[str, Any]:
+    out: dict[str, Any] = json.loads(json.dumps(gdt.optimize(
+        two_loads(clamped_panel_on("left", 0.5), 2000.0, 0.0)).certificate))
+    return out
+
+
+def test_certificate_with_coupled_load_cases_passes(coupled_certificate: dict[str, Any]) -> None:
+    report = gdt_check.check(coupled_certificate)
+    assert report.passed, report.summary()
+
+
+@pytest.mark.parametrize("tamper", sorted(COUPLED_TAMPERING))
+def test_tampered_coupled_proof_fails(coupled_certificate: dict[str, Any], tamper: str) -> None:
+    cert = copy.deepcopy(coupled_certificate)
+    COUPLED_TAMPERING[tamper](cert)
+    report = gdt_check.check(cert)
+    assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \
+        report.summary()
+
+
+def test_coupling_on_rollers_is_rejected() -> None:
+    """There the reactions of both load cases are unknown along the same line."""
+    cert = json.loads(json.dumps(gdt.optimize(
+        two_loads(rolling_beam(60, 20, 0.5), 0.0, -500.0)).certificate))
+    assert gdt_check.check(cert).passed
+
+    def couple(x: np.ndarray) -> None:
+        x.reshape(-1, 6)[:, 1] = 1e-3
+
+    edit_field("translation", couple)(cert)
+    details = [c.detail for c in gdt_check.check(cert).checks if not c.passed]
+    assert any("coupled load cases on rollers" in d for d in details), details
+
+
+@pytest.mark.parametrize("name", ["rollers", "clamped", "between supports", "two load cases"])
+def test_bounds_taken_over_from_a_coarser_mesh_pass(monkeypatch: pytest.MonkeyPatch,
+                                                    name: str) -> None:
+    """Very fine meshes reuse the displacements of the next coarser one."""
+    monkeypatch.setattr(gdt.bounds, "SOLVE_ELEMENTS", 1000)
+    monkeypatch.setattr(gdt.shape_bounds, "DIRECT_ELEMENTS", 1000)
+    monkeypatch.setattr(gdt.shape_bounds, "FADED_SEARCH_ELEMENTS", 400)
+    setup = {"rollers": lambda: rolling_beam(nx=60, ny=20, budget=0.5),
+             "clamped": lambda: {**clamped_panel_on("left", 0.5), "mesh": {"nx": 80, "ny": 40}},
+             "between supports": lambda: bridge("ends", 0.5),
+             "two load cases": lambda: {**two_loads(clamped_panel_on("left", 0.5), 2000.0, 0.0),
+                                        "mesh": {"nx": 80, "ny": 40}}}[name]()
+    cert = json.loads(json.dumps(gdt.optimize(setup).certificate))
+    assert "displacements" in cert["relaxed_design"]
+    report = gdt_check.check(cert)
+    assert report.passed, report.summary()
+    cert["relaxed_design"]["displacements"][0] = gdt.certificate.encode_compressed(
+        np.ones(2 * (setup["mesh"]["nx"] + 1) * (setup["mesh"]["ny"] + 1)))
+    assert not gdt_check.check(cert).passed

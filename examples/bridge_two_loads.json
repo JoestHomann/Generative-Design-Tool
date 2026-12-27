@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "envelope": {
+    "width_mm": 120.0,
+    "height_mm": 40.0,
+    "thickness_mm": 5.0
+  },
+  "mesh": {
+    "nx": 480,
+    "ny": 160
+  },
+  "material": {
+    "id": "ti-6al-4v"
+  },
+  "material_budget": 0.5,
+  "min_member_size_mm": 0.5,
+  "preserved_regions": [],
+  "keep_out_regions": [],
+  "supports": [
+    {
+      "x_mm": 0.0,
+      "y_mm": 0.0,
+      "width_mm": 12.0,
+      "height_mm": 0.0,
+      "fix": "xy"
+    },
+    {
+      "x_mm": 108.0,
+      "y_mm": 0.0,
+      "width_mm": 12.0,
+      "height_mm": 0.0,
+      "fix": "xy"
+    }
+  ],
+  "load_cases": [
+    {
+      "name": "left",
+      "weight": 0.5,
+      "loads": [
+        {
+          "type": "edge",
+          "edge": "top",
+          "from_mm": 30.0,
+          "to_mm": 42.0,
+          "fx_N": 0.0,
+          "fy_N": -1000.0
+        }
+      ]
+    },
+    {
+      "name": "right",
+      "weight": 0.5,
+      "loads": [
+        {
+          "type": "edge",
+          "edge": "top",
+          "from_mm": 78.0,
+          "to_mm": 90.0,
+          "fx_N": 0.0,
+          "fy_N": -1000.0
+        }
+      ]
+    }
+  ]
+}
