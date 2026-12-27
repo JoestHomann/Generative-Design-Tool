@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 import gdt
-from gdt import multilevel
-from setups import bracket, cantilever, clamped_panel_on
+from gdt import binarize, fem, multilevel, optimizer, shape_bounds
+from setups import bracket, cantilever, clamped_panel_on, rolling_beam
+from test_laminate import parsed
 
 
 @pytest.fixture
@@ -63,3 +66,27 @@ def test_optimizer_returns_its_best_design_not_its_last(
     final = result.certificate["optimizer"]["final_continuous_compliance_Nmm"]
     assert final <= min(seen[-5:]) * (1 + 1e-12)
     assert final in seen
+
+
+def test_candidates_are_compared_by_the_proven_compliance() -> None:
+    """The finite elements rate thin diagonal members too stiff, the proof does not."""
+    problem = parsed(rolling_beam(nx=60, ny=20, budget=0.5))
+    model = fem.Model(problem)
+    results = [optimizer.run(problem, model, None, stages) for stages in
+               (optimizer.STAGES, optimizer.STAGES_PENALTY_FIRST)]
+    candidates = [(r, binarize.binarize(problem, model, r.density)) for r in results]
+    proven = [shape_bounds.proven_compliance(problem, b.design) for _, b in candidates]
+    assert None not in proven
+    for flip in (1.0, 1e-3):  # whatever the finite elements say about the second one
+        rated = [candidates[0], (candidates[1][0], replace(
+            candidates[1][1], compliance=flip * candidates[1][1].compliance))]
+        chosen = multilevel._best_proven(problem, rated)
+        assert chosen is rated[int(np.argmin(np.array(proven, dtype=float)))]
+
+
+def test_without_the_proof_the_finite_elements_decide() -> None:
+    problem = parsed(cantilever())  # point load
+    result = optimizer.run(problem, fem.Model(problem), None)
+    binary = binarize.binarize(problem, fem.Model(problem), result.density)
+    soft = replace(binary, compliance=2 * binary.compliance)
+    assert multilevel._best_proven(problem, [(result, soft), (result, binary)])[1] is binary
