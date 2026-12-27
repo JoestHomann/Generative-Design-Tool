@@ -12,11 +12,12 @@ from typing import Any
 
 import numpy as np
 
-from .. import materials
+from .. import events, materials
 from .. import setup as topology_setup
 from .._version import __version__
 from . import catalogue, report, search, strips
-from .setup import FabricationSetup, Stock, parse, plate_setup
+from ..api import Issue, Validation
+from .setup import FabricationSetup, Stock, format_issues, parse, plate_setup
 
 TARGET_GAP = 0.05
 STRETCH_GAP = 0.02
@@ -45,12 +46,38 @@ class Result:
     setup: FabricationSetup
 
 
+def validate(source: dict[str, Any] | str | Path, *,
+             material_library: str | Path | None = None) -> Validation:
+    """Check a setup without running it. The proof against every shape never applies here."""
+    raw = topology_setup.load(source)
+    why = "a fabrication result is compared with a catalogue of parts, not with every shape"
+    issues, readable = format_issues(raw), False
+    if not issues:
+        readable = True
+        library = materials.load_library(Path(material_library) if material_library else None)
+        try:
+            parse(raw, library)
+        except topology_setup.SetupError as err:
+            issues = err.issues
+    return Validation([Issue(topology_setup.item_of(m), m) for m in issues], readable, why)
+
+
 def optimize(source: dict[str, Any] | str | Path, *,
              material_library: str | Path | None = None,
-             progress: Progress | None = None) -> Result:
+             progress: Progress | None = None,
+             listener: events.Listener | None = None) -> Result:
     """Find the cheapest part of the catalogue that meets the requirements.
 
-    Raises SetupError (with every issue found) if the setup is invalid."""
+    Raises SetupError (with every issue found) if the setup is invalid. ``progress`` is called
+    with the number of parts (or, for strips, search nodes) done and the cost below which no
+    part is left. Raising KeyboardInterrupt from it ends the search early; the result is then
+    the best part so far with the gap proven by then. ``listener`` is told about phases."""
+    with events.listening(listener):
+        return _optimize(source, material_library, progress)
+
+
+def _optimize(source: dict[str, Any] | str | Path, material_library: str | Path | None,
+              progress: Progress | None) -> Result:
     raw = topology_setup.load(source)
     library = materials.load_library(Path(material_library) if material_library else None)
     setup = parse(raw, library)
@@ -69,9 +96,11 @@ def optimize(source: dict[str, Any] | str | Path, *,
                 raise
             proof["notes"].append("One piece: " + "; ".join(err.issues) + ".")
     if cat is not None:
+        events.emit(events.Phase("one-piece parts"))
         bounds.append(_one_piece(setup, cat, rate, progress, proof, found, alternatives))
     if "strips" in kinds:
-        bounds += _strips(setup, rate, proof, found)
+        events.emit(events.Phase("welded strips"))
+        bounds += _strips(setup, rate, progress, proof, found)
     if not bounds:
         raise topology_setup.SetupError(proof["notes"])
 
@@ -84,6 +113,7 @@ def optimize(source: dict[str, Any] | str | Path, *,
                            else "No part was found. If the catalogue holds one, it costs at least "
                                 f"{min(bounds):.4g} EUR.")
         return Result(cert, setup)
+    events.emit(events.Phase("finer mesh"))
     best = min(found, key=lambda f: f.part["cost_EUR"])
     cost = best.part["cost_EUR"]
     lower = min(cost, *bounds)
@@ -155,19 +185,21 @@ def _one_piece(setup: FabricationSetup, cat: catalogue.Catalogue, rate: float,
                       outcome.complete, analyse)
 
     outcome = finder.run(cost, limit, progress)
+    proof["stopped_early"] = outcome.stopped
     proof["cheaper_parts_rejected"] = outcome.rejected
     proof["analysed_outlines"] = len(finder.done)
     if outcome.best is not None:
         found.append(result("best one piece", outcome))
-        for label, value in (("least labour", time), ("least material", mass)):
+        others = () if outcome.stopped else (("least labour", time), ("least material", mass))
+        for label, value in others:
             other = finder.run(value, max(1, limit // 3))
             if other.best is not None:
                 alternatives.append(result(f"{label}, one piece", other))
     return outcome.lower_bound
 
 
-def _strips(setup: FabricationSetup, rate: float, proof: dict[str, Any],
-            found: list[_Found]) -> list[float]:
+def _strips(setup: FabricationSetup, rate: float, progress: Progress | None,
+            proof: dict[str, Any], found: list[_Found]) -> list[float]:
     """Search the welded parts of every plate; returns the lower bounds on their cost."""
     _, models, notes = strips.candidates(setup)
     proof["notes"] += notes
@@ -179,7 +211,8 @@ def _strips(setup: FabricationSetup, rate: float, proof: dict[str, Any],
             proof["notes"].append(f"{model.stock.name}: no strip fits between the points.")
             continue
         out = strips.solve(model, strips.analyser(setup, model.stock), rate, cutoff,
-                           opt["gap"], opt["max_nodes"])
+                           opt["gap"], opt["max_nodes"], progress)
+        proof["stopped_early"] = proof.get("stopped_early", False) or out.stopped
         proof["strips"].append(out.proof)
         bounds.append(out.lower_bound)
         if out.best is None or out.analysis is None:
@@ -271,9 +304,11 @@ def _finer(setup: FabricationSetup, found: _Found) -> dict[str, Any]:
 
 
 def run(source: dict[str, Any] | str | Path, out_dir: str | Path, *,
-        material_library: str | Path | None = None, progress: Progress | None = None) -> Result:
+        material_library: str | Path | None = None, progress: Progress | None = None,
+        listener: events.Listener | None = None) -> Result:
     """optimize() and write certificate.json, report.md and, if a part was found, part.svg."""
-    result = optimize(source, material_library=material_library, progress=progress)
+    result = optimize(source, material_library=material_library, progress=progress,
+                      listener=listener)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "certificate.json").write_text(

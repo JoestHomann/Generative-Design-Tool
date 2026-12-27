@@ -11,16 +11,19 @@ import numpy as np
 from numpy.typing import NDArray
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QKeyEvent, QMouseEvent, QPainter,
-                           QPaintEvent, QPen, QPolygonF, QResizeEvent, QWheelEvent)
+                           QPainterPath, QPaintEvent, QPen, QPolygonF, QResizeEvent, QWheelEvent)
 from PySide6.QtWidgets import QWidget
 
-from .document import Document, Item, Kind, Setup
+from gdt.fabrication.report import Shape
+
+from .document import Document, Item, Kind, Setup, element_size
 
 BACKGROUND = QColor(236, 239, 242)
 PAPER = QColor(255, 255, 255)
 GRID = QColor(231, 235, 239)
 INK = QColor(24, 33, 43)
 MUTED = QColor(96, 108, 122)
+PIECE = QColor(166, 181, 195)  # light enough for the loads on top
 PRESERVED = QColor(29, 106, 134)
 KEEP_OUT = QColor(190, 82, 92)
 SUPPORT = QColor(70, 82, 97)
@@ -69,6 +72,7 @@ class Canvas(QWidget):
         self.selection: Item | None = None
         self._shown: Setup | None = None  # a setup other than the document's
         self._image: QImage | None = None
+        self._pieces: list[Shape] = []
         self._drag: _Drag | None = None
         self._pan: QPointF | None = None
         self._scale = 1.0
@@ -85,17 +89,17 @@ class Canvas(QWidget):
         """Width and height of the envelope and the element size."""
         env = self.setup["envelope"]
         width, height = float(env["width_mm"]), float(env["height_mm"])
-        return width, height, width / max(int(self.setup["mesh"]["nx"]), 1)
+        return width, height, element_size(self.setup)
 
     def show_setup(self) -> None:
         """Show and edit the document."""
-        self._shown, self._image = None, None
+        self._shown, self._image, self._pieces = None, None, []
         self.refresh()
 
     def show_design(self, setup: Setup, grey: NDArray[np.uint8] | None) -> None:
         """Show a design (0 empty, 255 solid, bottom row first) on top of a fixed setup."""
         self._shown = setup
-        self._image = None
+        self._image, self._pieces = None, []
         if grey is not None:
             ink = np.array([INK.red(), INK.green(), INK.blue()], dtype=np.uint16)
             share = grey[::-1, :, None].astype(np.uint16)
@@ -103,6 +107,11 @@ class Canvas(QWidget):
             rows, columns = grey.shape
             self._image = QImage(rgb.tobytes(), columns, rows, 3 * columns,
                                  QImage.Format.Format_RGB888).copy()
+        self.refresh()
+
+    def show_pieces(self, setup: Setup, pieces: list[Shape]) -> None:
+        """Show a part made of plates on top of a fixed setup."""
+        self._shown, self._image, self._pieces = setup, None, pieces
         self.refresh()
 
     def refresh(self) -> None:
@@ -439,8 +448,9 @@ class Canvas(QWidget):
             smooth = self._image.width() > paper.width()
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
             painter.drawImage(paper, self._image)
-        elif h * self._scale >= 5:
+        elif not self._pieces and h * self._scale >= 5:
             self._paint_grid(painter, paper, h)
+        self._paint_pieces(painter)
         self._paint_rulers(painter, paper, width, height)
         painter.setPen(QPen(INK, 1.4))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -463,6 +473,22 @@ class Canvas(QWidget):
             painter.setBrush(PAPER)
             for q in self._handles(self.selection):
                 painter.drawRect(QRectF(q.x() - 4, q.y() - 4, 8, 8))
+
+    def _paint_pieces(self, painter: QPainter) -> None:
+        painter.setPen(QPen(INK, 1.2))
+        painter.setBrush(PIECE)
+        for piece in self._pieces:
+            path = QPainterPath()  # leaves out the inner outlines
+            for ring in piece.rings:
+                path.addPolygon(QPolygonF([self.to_px(x, y) for x, y in ring]))
+                path.closeSubpath()
+            painter.drawPath(path)
+        painter.setPen(INK)
+        painter.setFont(QFont(self.font().family(), 10, QFont.Weight.Bold))
+        for piece in self._pieces:
+            middle = self.to_px(*piece.middle)
+            painter.drawText(QRectF(middle.x() - 20, middle.y() - 10, 40, 20),
+                             Qt.AlignmentFlag.AlignCenter, piece.label)
 
     def _paint_grid(self, painter: QPainter, paper: QRectF, h: float) -> None:
         visible = paper.intersected(QRectF(self.rect()))
@@ -519,7 +545,7 @@ class Canvas(QWidget):
             painter.drawText(QPointF(band.left(), band.top() - 4), v["fix"])
             return
         fill = QColor(colour)
-        fill.setAlpha(70 if self._image is None else 45)
+        fill.setAlpha(45 if self._image is not None or self._pieces else 70)
         painter.setBrush(fill)
         if v["shape"] == "circle":
             painter.drawEllipse(box)

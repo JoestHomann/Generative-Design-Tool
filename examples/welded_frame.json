@@ -4,7 +4,7 @@
   "envelope": {"width_mm": 900.0, "height_mm": 600.0, "max_depth_mm": 30.0},
   "element_size_mm": 20.0,
   "stock": [
-    {"id": "offcuts-10", "name": "S235JR offcuts, 10 mm, 700 x 300 mm", "material": {"id": "s235jr"},
+    {"id": "offcuts-10", "name": "S235JR offcuts, 10 mm", "material": {"id": "s235jr"},
      "form": "plate", "thickness_mm": 10.0, "price_EUR_per_kg": 2.0, "sheet_mm": [700.0, 300.0]}
   ],
   "supports": [

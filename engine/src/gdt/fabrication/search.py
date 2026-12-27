@@ -161,6 +161,7 @@ class Outcome:
     lower_bound: float
     complete: bool  # every cheaper part was tested
     rejected: dict[str, int]
+    stopped: bool = False  # by the user, through ``progress``
 
 
 class Search:
@@ -205,18 +206,23 @@ class Search:
         return "buckling" if factor < r["factor_of_safety"] else None
 
     def run(self, value: FloatArray, max_analyses: int, progress: Any = None) -> Outcome:
-        """Part with the smallest ``value`` (per outline and option) that holds."""
+        """Part with the smallest ``value`` (per outline and option) that holds. A
+        KeyboardInterrupt from ``progress`` ends the search like the limit on analyses."""
         flat = np.where(self.cat.allowed, value, np.inf).ravel()
         order = np.argsort(flat, kind="stable")[:self.cat.size]
         start = len(self.done)
         rejected: Counter[str] = Counter()
-        n = value.shape[1]
+        n, stopped = value.shape[1], False
         for k, c in enumerate(order):
             if len(self.done) - start >= max_analyses:
                 break
+            if progress and k % 10 == 0:
+                try:
+                    progress(k, float(flat[c]))
+                except KeyboardInterrupt:
+                    stopped = True
+                    break
             reason = self.reject(*divmod(int(c), n))
-            if progress and k % 50 == 0:
-                progress(k, float(flat[c]))
             if reason is None:
                 v = float(flat[c])
                 return Outcome(divmod(int(c), n), v, v, True, dict(rejected))
@@ -237,12 +243,12 @@ class Search:
 
         high = next((q for q in probes if holds(q)), None)
         if high is None:
-            return Outcome(None, np.inf, bound, False, dict(rejected))
+            return Outcome(None, np.inf, bound, False, dict(rejected), stopped)
         while high - low > 1:
             middle = (low + high) // 2
             low, high = (low, middle) if holds(middle) else (middle, high)
         c = order[high]
-        return Outcome(divmod(int(c), n), float(flat[c]), bound, False, dict(rejected))
+        return Outcome(divmod(int(c), n), float(flat[c]), bound, False, dict(rejected), stopped)
 
 
 def strength(setup: FabricationSetup, material: Any) -> float:

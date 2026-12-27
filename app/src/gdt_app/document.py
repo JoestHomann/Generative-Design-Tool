@@ -15,6 +15,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
 
+from gdt import fabrication
 from gdt import setup as engine_setup
 
 Setup = dict[str, Any]
@@ -64,16 +65,43 @@ def new_setup() -> Setup:
     }
 
 
+def new_fabrication_setup() -> Setup:
+    """Only what has no default. The engine fills in the rest, and the app shows it."""
+    return {
+        "schema_version": 2,
+        "mode": "fabrication",
+        "envelope": {"width_mm": 120.0, "height_mm": 60.0, "max_depth_mm": 20.0},
+        "element_size_mm": 3.0,
+        "stock": ["s235-plate-5"],
+        "preserved_regions": [],
+        "keep_out_regions": [],
+        "supports": [],
+        "load_cases": [{"name": "Load case 1", "weight": 1.0, "loads": []}],
+    }
+
+
 def read_setup(path: Path) -> Setup:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
         raise UnreadableSetup([f"{path.name}: {err}"]) from err
-    issues = engine_setup.format_issues(raw)
+    issues = format_issues(raw)
     if issues:
         raise UnreadableSetup(issues)
     setup: Setup = raw
     return setup
+
+
+def format_issues(raw: Any) -> list[str]:
+    """Of either kind of setup."""
+    return (fabrication.format_issues(raw) if fabrication.is_fabrication(raw)
+            else engine_setup.format_issues(raw))
+
+
+def element_size(setup: Setup) -> float:
+    if fabrication.is_fabrication(setup):
+        return float(setup["element_size_mm"])
+    return float(setup["envelope"]["width_mm"]) / max(int(setup["mesh"]["nx"]), 1)
 
 
 def square_mesh(width: float, height: float, size: float) -> tuple[int, int]:
@@ -95,6 +123,7 @@ class Document:
         self._saved = copy.deepcopy(self._setup)
         self._undo: list[Setup] = []
         self._redo: list[Setup] = []
+        self._other_goal: Setup | None = None  # the setup before the goal was changed
         self.changed: list[Callable[[], None]] = []  # called after every change
 
     # ------------------------------------------------------------ reading
@@ -118,7 +147,16 @@ class Document:
 
     @property
     def element_size(self) -> float:
-        return float(self._setup["envelope"]["width_mm"]) / int(self._setup["mesh"]["nx"])
+        return element_size(self._setup)
+
+    @property
+    def fabrication(self) -> bool:
+        """Is the goal the cheapest part from plate, instead of the stiffest shape?"""
+        return fabrication.is_fabrication(self._setup)
+
+    @property
+    def depth_key(self) -> str:
+        return "max_depth_mm" if self.fabrication else "thickness_mm"
 
     def items(self, case: int | None = None) -> list[Item]:
         """All regions and supports, and the loads of one load case (or of all)."""
@@ -182,7 +220,7 @@ class Document:
         self._change(lambda s: s.setdefault("settings", {}).__setitem__(key, value))
 
     def set_envelope(self, *, element_size: float | None = None, **sides: float) -> None:
-        """Change width_mm, height_mm, thickness_mm or the element size. The mesh follows with
+        """Change width_mm, height_mm, the depth or the element size. The mesh follows with
         square elements."""
         size = element_size or self.element_size
 
@@ -190,7 +228,53 @@ class Document:
             s["envelope"].update(sides)
             if element_size or "width_mm" in sides or "height_mm" in sides:
                 nx, ny = square_mesh(s["envelope"]["width_mm"], s["envelope"]["height_mm"], size)
-                s["mesh"].update(nx=nx, ny=ny)
+                if fabrication.is_fabrication(s):
+                    s["element_size_mm"] = s["envelope"]["width_mm"] / nx
+                else:
+                    s["mesh"].update(nx=nx, ny=ny)
+        self._change(edit)
+
+    def set_option(self, *path: str, value: Any) -> None:
+        """Set one optional field, such as ("weighting", "labour_EUR_per_h"). None removes it,
+        so that the engine's default applies."""
+        def edit(s: Setup) -> None:
+            section = s
+            for key in path[:-1]:
+                section = section.setdefault(key, {})
+            if value is None:
+                section.pop(path[-1], None)
+            else:
+                section[path[-1]] = copy.deepcopy(value)
+        self._change(edit)
+
+    def set_goal(self, fabricate: bool) -> None:
+        """Change what is optimized. Outline, regions, supports and loads stay. The fields that
+        only one goal has are back when the user returns to it."""
+        if fabricate == self.fabrication:
+            return
+        before = self._setup
+        other = self._other_goal
+        if other is None or fabrication.is_fabrication(other) != fabricate:
+            other = new_fabrication_setup() if fabricate else new_setup()
+        after = copy.deepcopy(other)
+        size = element_size(after) / after["envelope"]["width_mm"]
+        for key in ("width_mm", "height_mm"):
+            after["envelope"][key] = before["envelope"][key]
+        for key in (*LISTS.values(), "load_cases"):
+            after[key] = copy.deepcopy(before.get(key, []))
+        for case in after["load_cases"]:
+            case.setdefault("weight", 1.0)
+        width, height = after["envelope"]["width_mm"], after["envelope"]["height_mm"]
+        nx, ny = square_mesh(width, height, size * width)
+        if fabricate:
+            after["element_size_mm"] = width / nx
+        else:
+            after["mesh"].update(nx=nx, ny=ny)
+
+        def edit(s: Setup) -> None:
+            s.clear()
+            s.update(after)
+        self._other_goal = before
         self._change(edit)
 
     def add_load_case(self) -> int:

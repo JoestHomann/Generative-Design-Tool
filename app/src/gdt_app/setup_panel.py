@@ -5,41 +5,19 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGroupBox,
+                               QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from gdt import materials
 from gdt.setup import Settings
 
 from .document import Document, Item
+from .fabrication_panel import FabricationPanel
+from .fields import MaterialDialog, number, show_choice, show_value
 
 MANY_ELEMENTS = 300_000
 ALLOWABLE_KEYS = ("product_form", "condition", "thickness_in", "basis")
-
-
-def number(suffix: str = " mm", low: float = 0.0, high: float = 1e6, decimals: int = 3,
-           step: float = 1.0) -> QDoubleSpinBox:
-    box = QDoubleSpinBox()
-    box.setRange(low, high)
-    box.setDecimals(decimals)
-    box.setSingleStep(step)
-    box.setSuffix(suffix)
-    box.setKeyboardTracking(False)  # tell about the finished number, not about every digit
-    return box
-
-
-def show_value(box: QDoubleSpinBox | QSpinBox, value: float) -> None:
-    """Display a value without reporting it as an edit."""
-    box.blockSignals(True)
-    box.setValue(value)  # type: ignore[arg-type]
-    box.blockSignals(False)
-
-
-def show_choice(box: QComboBox, data: Any) -> None:
-    box.blockSignals(True)
-    box.setCurrentIndex(max(box.findData(data), 0))
-    box.blockSignals(False)
 
 
 class SetupPanel(QWidget):
@@ -56,12 +34,25 @@ class SetupPanel(QWidget):
         layout = QVBoxLayout(self)
         self.item_group = QGroupBox()
         self.item_form = QFormLayout(self.item_group)
+        self.goal_box = QComboBox()
+        self.goal_box.addItem(self.tr("Stiffest shape for a given mass"), False)
+        self.goal_box.addItem(self.tr("Cheapest part from my plate"), True)
+        self.goal_box.setToolTip(self.tr("The second goal minimizes labour and material. The part "
+                                         "is cut from plates you have, and has to be strong "
+                                         "enough."))
+        self.goal_box.activated.connect(
+            lambda _: self.document.set_goal(self.goal_box.currentData()))
+        self.fabrication = FabricationPanel(self.library)
+        self.topology_groups = (self._optimization_group(), self._material_group(),
+                                self._settings_group())
+        layout.addWidget(self.goal_box)
         layout.addWidget(self.item_group)
         layout.addWidget(self._part_group())
-        layout.addWidget(self._optimization_group())
-        layout.addWidget(self._material_group())
+        for group in self.topology_groups[:2]:
+            layout.addWidget(group)
+        layout.addWidget(self.fabrication)
         layout.addWidget(self._loads_group())
-        layout.addWidget(self._settings_group())
+        layout.addWidget(self.topology_groups[2])
         layout.addStretch(1)
         self.show_item(None)
         self.refresh()
@@ -74,11 +65,13 @@ class SetupPanel(QWidget):
         self.width_box, self.height_box = number(low=0.001), number(low=0.001)
         self.thickness_box = number(low=0.001)
         for box, key in ((self.width_box, "width_mm"), (self.height_box, "height_mm"),
-                         (self.thickness_box, "thickness_mm")):
-            box.valueChanged.connect(lambda v, k=key: self.document.set_envelope(**{k: v}))
+                         (self.thickness_box, "")):
+            box.valueChanged.connect(lambda v, k=key: self.document.set_envelope(
+                **{k or self.document.depth_key: v}))
         form.addRow(self.tr("Width"), self.width_box)
         form.addRow(self.tr("Height"), self.height_box)
-        form.addRow(self.tr("Thickness"), self.thickness_box)
+        self.thickness_label = QLabel()
+        form.addRow(self.thickness_label, self.thickness_box)
         return group
 
     def _optimization_group(self) -> QGroupBox:
@@ -151,7 +144,8 @@ class SetupPanel(QWidget):
         self.case_weight.valueChanged.connect(
             lambda v: self.document.update_load_case(self.case, {"weight": v}))
         form.addRow(self.tr("Name"), self.case_name)
-        form.addRow(self.tr("Weight"), self.case_weight)
+        self.weight_label = QLabel(self.tr("Weight"))
+        form.addRow(self.weight_label, self.case_weight)
         layout.addLayout(form)
         return group
 
@@ -180,7 +174,23 @@ class SetupPanel(QWidget):
         env = setup["envelope"]
         show_value(self.width_box, env["width_mm"])
         show_value(self.height_box, env["height_mm"])
-        show_value(self.thickness_box, env["thickness_mm"])
+        show_value(self.thickness_box, env[self.document.depth_key])
+        fabrication = self.document.fabrication
+        show_choice(self.goal_box, fabrication)
+        self.thickness_label.setText(self.tr("Largest depth") if fabrication
+                                     else self.tr("Thickness"))
+        # with plates, every load case has to hold, so weights mean nothing
+        for widget in (*self.topology_groups, self.case_weight, self.weight_label):
+            widget.setVisible(not fabrication)
+        self.fabrication.setVisible(fabrication)
+        self.fabrication.show_document(self.document)
+        if not fabrication:
+            self._refresh_topology()
+        self._refresh_cases()
+        self.show_item(self.item if self.item and self.document.exists(self.item) else None)
+
+    def _refresh_topology(self) -> None:
+        setup = self.document.setup
         show_value(self.element_box, self.document.element_size)
         show_value(self.budget_box, 100 * setup["material_budget"])
         show_value(self.member_box, setup["min_member_size_mm"])
@@ -194,8 +204,6 @@ class SetupPanel(QWidget):
         for key, box in self.settings_boxes.items():
             show_value(box, settings[key])
         self._refresh_material()
-        self._refresh_cases()
-        self.show_item(self.item if self.item and self.document.exists(self.item) else None)
 
     def _refresh_material(self) -> None:
         spec = self.document.setup["material"]
@@ -238,7 +246,7 @@ class SetupPanel(QWidget):
         self.remove_case.setEnabled(len(cases) > 1)
         if cases:
             self.case_name.setText(cases[self.case]["name"])
-            show_value(self.case_weight, cases[self.case]["weight"])
+            show_value(self.case_weight, cases[self.case].get("weight", 1.0))
 
     def set_case(self, case: int) -> None:
         self.case = case
@@ -329,45 +337,3 @@ class SetupPanel(QWidget):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.document.set("material", {"custom": dialog.value()})
         self._refresh_material()
-
-
-class MaterialDialog(QDialog):
-    def __init__(self, custom: dict[str, Any] | None, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setWindowTitle(self.tr("Custom material"))
-        custom = custom or {"name": self.tr("My material"), "youngs_modulus_GPa": 70.0,
-                            "poissons_ratio": 0.33, "density_kg_m3": 2700.0}
-        form = QFormLayout(self)
-        self.name = QLineEdit(custom["name"])
-        self.boxes = {
-            "youngs_modulus_GPa": number(" GPa", 0.001, 1e4),
-            "poissons_ratio": number("", 0.0, 0.49, 3, 0.01),
-            "density_kg_m3": number(" kg/m³", 0.001, 1e5, 1, 10),
-            "yield_MPa": number(" MPa", 0.0, 1e5, 1, 10),
-            "ultimate_MPa": number(" MPa", 0.0, 1e5, 1, 10)}
-        labels = (self.tr("Young's modulus"), self.tr("Poisson's ratio"), self.tr("Density"),
-                  self.tr("Yield strength"), self.tr("Ultimate strength"))
-        form.addRow(self.tr("Name"), self.name)
-        for (key, box), label in zip(self.boxes.items(), labels):
-            box.setValue(custom.get(key, 0.0))
-            form.addRow(label, box)
-        for key in ("yield_MPa", "ultimate_MPa"):
-            self.boxes[key].setSpecialValueText(self.tr("unknown"))
-        note = QLabel(self.tr("The stress check needs both strengths. Without them it reports "
-                              "stresses but no margins."))
-        note.setWordWrap(True)
-        form.addRow(note)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
-                                   | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
-
-    def value(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"name": self.name.text().strip() or self.tr("My material")}
-        out.update({k: b.value() for k, b in self.boxes.items()})
-        if not (out["yield_MPa"] and out["ultimate_MPa"]):
-            del out["yield_MPa"], out["ultimate_MPa"]
-        return out
-
-

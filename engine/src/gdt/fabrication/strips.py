@@ -393,6 +393,7 @@ class StripOutcome:
     analysis: search.Analysis | None = None
     lower_bound: float = math.inf
     nodes: int = 0
+    stopped: bool = False
     rejected: dict[str, int] = field(default_factory=dict)
     proof: dict[str, Any] = field(default_factory=dict)
 
@@ -479,9 +480,10 @@ def price(model: Model, cost: FloatArray, fixed: float, chosen: list[int]) -> fl
 
 
 def solve(model: Model, analyser: search.Analyser, rate: float, cutoff: float, gap: float,
-          max_nodes: int) -> StripOutcome:
+          max_nodes: int, progress: Any = None) -> StripOutcome:
     """Cheapest part, and a proven lower bound on all of them. Parts at or above ``cutoff``,
-    the cost of the best part known so far, are of no interest."""
+    the cost of the best part known so far, are of no interest. A KeyboardInterrupt from
+    ``progress`` ends the search; the bound reached by then is still proven."""
     out = StripOutcome()
     if not model.strips:
         out.proof = {"status": "no strips"}
@@ -490,6 +492,10 @@ def solve(model: Model, analyser: search.Analyser, rate: float, cutoff: float, g
     scale = cutoff if math.isfinite(cutoff) else 10 * float(
         (rate * model.minutes + model.stock.price * model.kg).max())
     cost = model.costs(rate, model.stock.price, scale)
+    # No part costs more than this. A larger bound can only come from slack: nothing holds.
+    dearest = fixed + float(cost[model.n_strips:model.n_strips + model.n_joints].sum()) + sum(
+        max(cost[k] for k in range(model.n_strips)
+            if (model.strips[k].start, model.strips[k].end) == m) for m in model.members)
     seen: dict[tuple[int, ...], bool] = {}
 
     rules = _Lp(model, cost)
@@ -577,7 +583,13 @@ def solve(model: Model, analyser: search.Analyser, rate: float, cutoff: float, g
     heap = [(value, 0)]
     while heap and out.nodes < max_nodes:
         value, node = heap[0]
-        if value >= min(out.cost, cutoff) / (1 + gap):
+        if progress:
+            try:
+                progress(out.nodes, value)
+            except KeyboardInterrupt:
+                out.stopped = True
+                break
+        if value >= min(out.cost, cutoff) / (1 + gap) or value > dearest:
             break
         heapq.heappop(heap)
         out.nodes += 1
@@ -616,6 +628,8 @@ def solve(model: Model, analyser: search.Analyser, rate: float, cutoff: float, g
     out.lower_bound = min([v for v, _ in leaves.values()], default=math.inf)
     out.proof = _proof(model, tree, leaves, scale, len(model.rows))
     out.proof["lower_bound_EUR"] = out.lower_bound
+    if out.lower_bound > dearest:
+        out.lower_bound = math.inf
     return out
 
 

@@ -20,7 +20,7 @@ Leave out `-e app` if you only need the command line.
 gdt-app
 ```
 
-Draw the part under **Setup**, press **Run optimization**, and judge it under **Result**. `gdt-app examples/bracket.json` opens a setup directly. Setups and results are the same files as on the command line. What the app does and why: [`docs/specs/desktop-app.md`](docs/specs/desktop-app.md).
+Draw the part under **Setup**, press **Run optimization**, and judge it under **Result**. `gdt-app examples/bracket.json` opens a setup directly. Setups and results are the same files as on the command line. To build a part from plates you have, choose **Cheapest part from my plate** at the top right, tick your plates and enter your times. What the app does and why: [`docs/specs/desktop-app.md`](docs/specs/desktop-app.md).
 
 ## Command line
 
@@ -68,7 +68,7 @@ gdt examples/plate_bracket.json --out runs/plate
 gdt-check runs/plate/certificate.json --materials data/materials.json
 ```
 
-The report lists the pieces to cut, the work steps with minutes, the material, and the checks for strength and sideways buckling. **The default rates for cutting, deburring and tacking are placeholders.** Set your own under `processes`.
+The app shows the same under **Cheapest part from my plate**. The report lists the pieces to cut, the work steps with minutes, the material, and the checks for strength and sideways buckling. **The default rates for cutting, deburring and tacking are placeholders.** Set your own under `processes`.
 
 The gap means something different here: it compares the part with a stated catalogue of parts, not with every shape. The catalogue holds two kinds of parts, and the cheapest wins: parts cut in one piece, in one or more identical layers, and frames welded from straight strips. `examples/welded_frame.json` needs a frame, because its sheets are too small for one piece; its report adds a cutting list with numbered strips. Details: [`docs/specs/fabrication-mode.md`](docs/specs/fabrication-mode.md).
 

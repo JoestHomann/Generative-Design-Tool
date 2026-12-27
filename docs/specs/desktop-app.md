@@ -55,11 +55,15 @@ One window with three modes along the top: **Setup**, **Run**, **Result**. The d
 - **Save results** writes the same files as the command line. **Open certificate** shows a certificate from someone else, with its setup.
 - Editing the setup after a run marks the result as outdated.
 
+### Second goal: cheapest part from plate
+
+Added on 2026-12-27, see [`fabrication-mode.md`](fabrication-mode.md#in-the-desktop-app). Its gap compares the part with a catalogue of parts. The app says "in the catalogue" wherever it shows that number and never uses the headline of the proof against every shape.
+
 ## Technical decisions
 
 1. **New package `app/`** next to `engine/` and `checker/`, started with `gdt-app`. It depends on PySide6, the engine and the checker. Neither of them may depend on it, and the checker still never imports the engine.
 2. **The engine and the checker each run in their own process.** Runs take from seconds to 26 minutes and up to about 6 GB. A separate process keeps the window responsive, makes Cancel reliable on Windows and returns the memory afterwards. It also keeps an engine crash from taking the app down.
-3. **Setup format unchanged.** The app reads and writes schema version 1, so files work in both directions with the command line. A file with unknown fields is rejected with the engine's message, never silently changed.
+3. **Setup format unchanged.** The app reads and writes schema version 1, and version 2 for parts from plate, so files work in both directions with the command line. A file with unknown fields is rejected with the engine's message, never silently changed.
 4. **Validation stays in the engine.** The app calls it and holds no copy of the rules.
 5. **Autosave:** the current setup is saved in the user's app data folder and offered again after a crash.
 6. **Language:** English in the first version, with all texts translatable.

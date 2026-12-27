@@ -1,6 +1,6 @@
 # Spec: fabrication mode (material and labour)
 
-Status: steps 1 to 4 of the build order implemented for the command line, the rest open · 2026-12-27 · Extends `docs/requirements.md`; the desktop app has its own spec
+Status: implemented on the command line and in the desktop app; the trade-off is a table of up to three parts so far · 2026-12-27 · Extends `docs/requirements.md`; the desktop app has its own spec
 
 ## Problem
 
@@ -176,7 +176,9 @@ The stable-frame rule matters most for the bound. Without it as a constraint of 
 
 ## In the desktop app
 
-- Setup: choose the mode first. Fabrication mode replaces material budget, minimum member size and mesh by stock, processes with rates, requirements and weighting.
+The goal is chosen at the top of the setup: "Stiffest shape for a given mass" or "Cheapest part from my plate". Outline, regions, supports and loads stay when the goal changes, and each goal keeps its own fields. The plate library can be ticked and extended with own plates (material, thickness, price, sheet size). Rates that are still guesses are named in the setup and marked in the result. A run can be stopped early; the certificate then holds the best part so far and the gap proven by then. Sideways supports other than the default can only be set in the file.
+
+- Setup: replaces material budget, minimum member size and mesh by stock, processes with rates, requirements and weighting.
 - Result: the part with its pieces, a cutting list, the work steps with minutes, material and labour, the trade-off, and the gap with the words "within this catalogue".
 
 ## Build order

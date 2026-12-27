@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -114,31 +115,48 @@ def _rejected(proof: dict[str, Any]) -> list[str]:
             *(f"| {k} | {v} |" for k, v in sorted(counts.items(), key=lambda c: -c[1])), ""]
 
 
-def svg(cert: dict[str, Any]) -> str:
+@dataclass(frozen=True)
+class Shape:
+    """A piece of the part: closed outlines in mm, the first one the outer one."""
+
+    rings: list[list[tuple[float, float]]]
+    middle: tuple[float, float]
+    label: str
+
+
+def shapes(cert: dict[str, Any]) -> list[Shape]:
     env, part = cert["setup"]["envelope"], cert["part"]
+
+    def ring(points: Any) -> list[tuple[float, float]]:
+        return [(float(x), float(y)) for x, y in points]
+
+    if part["kind"] != "strips":
+        return [Shape([ring(r) for r in [part["outer_mm"], *part["cut_outs_mm"]]], (0.0, 0.0),
+                      "")]
+    out = []
+    for n, s in enumerate(part["strips"], 1):
+        (x0, y0), (x1, y1) = s["from_mm"], s["to_mm"]
+        blank = strips.outline(np.array([x0, y0]), np.array([x1, y1]), s["width_mm"],
+                               s["width_mm"] / 2)
+        inside = shapely.intersection(blank, shapely.box(0, 0, env["width_mm"],
+                                                         env["height_mm"]))
+        out.append(Shape([ring(inside.exterior.coords[:-1])], ((x0 + x1) / 2, (y0 + y1) / 2),
+                         str(n)))
+    return out
+
+
+def svg(cert: dict[str, Any]) -> str:
+    env = cert["setup"]["envelope"]
     w, h = env["width_mm"], env["height_mm"]
-    pad = 0.05 * max(w, h)
-
-    def path(ring: Any) -> str:
-        return "M" + " L".join(f"{x:.3f},{h - y:.3f}" for x, y in ring) + " Z"
-
-    line = max(w, h) / 400
-    if part["kind"] == "strips":
-        shapes, labels = [], []
-        for n, s in enumerate(part["strips"], 1):
-            (x0, y0), (x1, y1) = s["from_mm"], s["to_mm"]
-            blank = strips.outline(np.array([x0, y0]), np.array([x1, y1]), s["width_mm"],
-                                   s["width_mm"] / 2)
-            inside = shapely.intersection(blank, shapely.box(0, 0, w, h))
-            shapes.append(path(list(inside.exterior.coords[:-1])))
-            labels.append(f'<text x="{(x0 + x1) / 2:g}" y="{h - (y0 + y1) / 2 + 3 * line:g}" '
-                          f'font-family="sans-serif" font-size="{8 * line:g}" '
-                          f'text-anchor="middle" fill="white">{n}</text>')
-    else:
-        shapes = [" ".join(path(r) for r in [part["outer_mm"], *part["cut_outs_mm"]])]
-        labels = []
+    pad, line = 0.05 * max(w, h), max(w, h) / 400
+    pieces = shapes(cert)
+    paths = [" ".join("M" + " L".join(f"{x:.3f},{h - y:.3f}" for x, y in r) + " Z"
+                      for r in p.rings) for p in pieces]
+    labels = [f'<text x="{p.middle[0]:g}" y="{h - p.middle[1] + 3 * line:g}" '
+              f'font-family="sans-serif" font-size="{8 * line:g}" '
+              f'text-anchor="middle" fill="white">{p.label}</text>' for p in pieces if p.label]
     body = "\n".join([f'<path d="{d}" fill="#4a5a6a" fill-rule="evenodd" stroke="#111" '
-                      f'stroke-width="{line:g}"/>' for d in shapes] + labels)
+                      f'stroke-width="{line:g}"/>' for d in paths] + labels)
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{-pad:g} {-pad:g} '
             f'{w + 2 * pad:g} {h + 2 * pad:g}" width="800">\n'
             f'<rect x="{-pad:g}" y="{-pad:g}" width="{w + 2 * pad:g}" height="{h + 2 * pad:g}" '

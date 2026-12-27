@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
 def _fabricate(args: argparse.Namespace, raw: dict[str, Any]) -> int:
     def progress(tested: int, cost: float) -> None:
         if not args.quiet:
-            print(f"tested {tested:5d} parts, cost {cost:8.2f} EUR", flush=True)
+            print(f"searched {tested:5d}, no part below {cost:8.2f} EUR", flush=True)
 
     cert = fabrication.run(raw, args.out, material_library=args.materials,
                            progress=progress).certificate

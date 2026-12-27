@@ -17,11 +17,12 @@ from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QListWi
                                QScrollArea, QSizePolicy, QStackedWidget, QToolBar, QVBoxLayout,
                                QWidget)
 
-from gdt import api
+from gdt import api, fabrication
 
 from . import results
 from .canvas import SELECT, Canvas
 from .document import Document, Setup, UnreadableSetup, read_setup
+from .fabrication_results import PlateCertificate
 from .processes import CheckRun, EngineRun, remove_folder, temporary_folder
 from .result_panel import ResultPanel
 from .run_panel import RunPanel
@@ -45,7 +46,9 @@ class _Validation(QRunnable):
 
     def run(self) -> None:
         try:
-            result = api.validate(self.setup)
+            check = (fabrication.validate if fabrication.is_fabrication(self.setup)
+                     else api.validate)
+            result = check(self.setup)
         except Exception as err:  # must reach the user, not end a thread silently
             result = api.Validation([api.Issue("", f"{type(err).__name__}: {err}")], False, None)
         try:
@@ -84,7 +87,7 @@ class MainWindow(QMainWindow):
         self.document = Document()
         self.run: EngineRun | None = None
         self.checker: CheckRun | None = None
-        self.certificate: results.Certificate | None = None
+        self.certificate: results.Certificate | PlateCertificate | None = None
         self.folder: Path | None = None     # files of the shown result
         self.unsaved_result = False
         self.own_result = False             # from a run, not an opened certificate
@@ -139,9 +142,11 @@ class MainWindow(QMainWindow):
                 ("support", self.tr("Support"),
                  self.tr("Drag along an edge of the part, or draw a box inside it")),
                 ("edge_load", self.tr("Edge load"),
-                 self.tr("Drag along an edge. Allows the proof against every shape.")),
+                 self.tr("Drag along an edge. With an area to act on, stresses are realistic, and "
+                         "the proof against every shape is possible.")),
                 ("point_load", self.tr("Point load"),
-                 self.tr("Click. Rules out the proof against every shape."))):
+                 self.tr("Click. Stresses at a point are unreliable, and the proof against every "
+                         "shape is ruled out."))):
             button = QPushButton(name)
             button.setCheckable(True)
             button.setAutoExclusive(True)
@@ -241,6 +246,8 @@ class MainWindow(QMainWindow):
             self.canvas.show_setup()
         elif mode == RUN:
             self.canvas.show_design(self._running_setup or self.document.setup, None)
+        elif isinstance(self.certificate, PlateCertificate):
+            self.canvas.show_pieces(self.certificate.setup, self.certificate.shapes)
         elif self.certificate is not None:
             self.canvas.show_design(self.certificate.setup,
                                     self.certificate.design.astype(np.uint8) * 255)
@@ -325,6 +332,9 @@ class MainWindow(QMainWindow):
             self.problems.addItem(entry)
         if not validation.solvable:
             text = self.tr("Fix these problems before running. Click one to find it.")
+        elif self.document.fabrication:
+            text = self.tr("Ready to run. The result is compared with a catalogue of parts, not "
+                           "with every shape.")
         elif validation.no_shape_proof:
             text = self.tr("Ready to run, but without the proof against every shape: {why}."
                            ).format(why=validation.no_shape_proof)
@@ -441,7 +451,7 @@ class MainWindow(QMainWindow):
         run.design.connect(self._show_progress_design)
         run.done.connect(self._run_done)
         run.failed.connect(self._run_failed)
-        self.run_panel.begin()
+        self.run_panel.begin(self.document.fabrication)
         self._lock(True)
         self.show_mode(RUN)
         run.start()

@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from gdt import setup as engine_setup
+
+if TYPE_CHECKING:
+    from .fabrication_results import PlateCertificate
 
 Tone = Literal["good", "warn", "bad"]
 
@@ -41,11 +44,14 @@ class Certificate:
         return setup
 
 
-def read(data: Any) -> Certificate:
+def read(data: Any) -> Certificate | PlateCertificate:
     """Checks that everything the app shows is there. Whether it is true is the checker's job."""
     try:
         if data["schema"] != "gdt-certificate":
             raise UnreadableCertificate("This file is not a certificate of this tool.")
+        if data.get("kind") == "fabrication":
+            from . import fabrication_results  # it needs the classes above
+            return fabrication_results.read(data)
         if "kind" in data:  # its gap would mean something else than the wording below
             raise UnreadableCertificate(f"This version cannot show certificates of the kind "
                                         f"'{data['kind']}'.")
@@ -65,7 +71,8 @@ def read(data: Any) -> Certificate:
         stress_rows(cert)
     except UnreadableCertificate:
         raise
-    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as err:
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, StopIteration,
+            ArithmeticError) as err:
         raise UnreadableCertificate(f"The certificate is incomplete or damaged ({err!r}).") from err
     return cert
 

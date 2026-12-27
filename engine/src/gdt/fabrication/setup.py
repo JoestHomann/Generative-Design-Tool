@@ -5,7 +5,9 @@ validated by the same code."""
 
 from __future__ import annotations
 
+import copy
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,9 @@ _KEYS = {"schema_version": True, "mode": True, "envelope": True, "element_size_m
          "stock": True, "keep_out_regions": False, "preserved_regions": False, "supports": True,
          "lateral_supports": False, "load_cases": True, "requirements": False,
          "processes": False, "weighting": False, "catalogue": False}
+_ENVELOPE = {"width_mm": True, "height_mm": True, "max_depth_mm": True}
+_STOCK = {"id": True, "name": False, "material": True, "form": True, "thickness_mm": True,
+          "price_EUR_per_kg": True, "max_layers": False, "sheet_mm": False}
 _STRIPS: dict[str, Any] = {"columns": 5, "rows": 3, "widths_mm": None, "max_nodes": 200,
                            "gap": 0.02}
 _RATES = ("per_job_min", "per_piece_min", "per_unit_min")
@@ -72,6 +77,25 @@ class FabricationSetup:
         return next(iter(self.problems.values()))
 
 
+def defaults() -> dict[str, dict[str, Any]]:
+    """What parse() fills in for the optional sections."""
+    out = copy.deepcopy(_DEFAULTS)
+    out["catalogue"]["strips"] = dict(_STRIPS)
+    return out
+
+
+def default_processes() -> dict[str, dict[str, Any]]:
+    with open(DATA / "processes.json", encoding="utf-8") as fh:
+        table: dict[str, dict[str, Any]] = json.load(fh)["processes"]
+    return table
+
+
+def stock_library() -> dict[str, dict[str, Any]]:
+    """The plates a setup can name by their id."""
+    with open(DATA / "stock.json", encoding="utf-8") as fh:
+        return {s["id"]: s for s in json.load(fh)["stock"]}
+
+
 def is_fabrication(raw: Any) -> bool:
     return isinstance(raw, dict) and raw.get("mode") == "fabrication"
 
@@ -94,6 +118,95 @@ def _section(raw: dict[str, Any], name: str, issues: list[str]) -> dict[str, Any
     return {**_DEFAULTS[name], **{k: v for k, v in given.items() if k in _DEFAULTS[name]}}
 
 
+def format_issues(raw: Any) -> list[str]:
+    """Missing or unknown fields and values of the wrong kind, as in the topology mode."""
+    issues: list[str] = []
+    if not topology_setup._check_keys(raw, _KEYS, "setup", issues):
+        return issues
+    if raw["schema_version"] != SCHEMA_VERSION:
+        return [f"schema_version: a fabrication setup needs {SCHEMA_VERSION}, got "
+                f"{raw['schema_version']}"]
+
+    if raw["mode"] != "fabrication":
+        return ["mode: must be 'fabrication'"]
+
+    def number(value: Any, name: str) -> None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            issues.append(f"{name}: must be a number")
+
+    def numbers(value: Any, name: str) -> None:
+        if not isinstance(value, list):
+            issues.append(f"{name}: must be a list")
+            return
+        for i, v in enumerate(value):
+            number(v, f"{name}[{i}]")
+
+    if topology_setup._check_keys(raw["envelope"], _ENVELOPE, "envelope", issues):
+        for key, v in raw["envelope"].items():
+            number(v, f"envelope.{key}")
+    number(raw["element_size_mm"], "element_size_mm")
+    if not issues and min(raw["element_size_mm"], *raw["envelope"].values()) <= 0:
+        issues.append("envelope: lengths and element_size_mm must be > 0")
+    if issues:
+        return issues
+    for section, known in defaults().items():
+        given = raw.get(section, {})
+        if not topology_setup._check_keys(given, dict.fromkeys(known, False), section, issues):
+            continue
+        for key, v in given.items():
+            name = f"{section}.{key}"
+            if key == "count_cut_outs":
+                if not isinstance(v, bool):
+                    issues.append(f"{name}: must be true or false")
+            elif key == "kinds":
+                if not isinstance(v, list) or not all(isinstance(k, str) for k in v):
+                    issues.append(f"{name}: must be a list of names")
+            elif key == "strips":
+                if topology_setup._check_keys(v, dict.fromkeys(_STRIPS, False), name, issues):
+                    for k, x in v.items():
+                        if k == "widths_mm" and x is not None:
+                            numbers(x, f"{name}.{k}")
+                        elif x is not None:
+                            number(x, f"{name}.{k}")
+            elif v is not None or known[key] is not None:
+                number(v, name)
+    if topology_setup._check_keys(raw.get("processes", {}),
+                                  dict.fromkeys(default_processes(), False), "processes", issues):
+        for key, change in raw.get("processes", {}).items():
+            name = f"processes.{key}"
+            if topology_setup._check_keys(change, dict.fromkeys(("available", *_RATES), False),
+                                          name, issues):
+                for k, v in change.items():
+                    if k != "available":
+                        number(v, f"{name}.{k}")
+                    elif not isinstance(v, bool):
+                        issues.append(f"{name}.{k}: must be true or false")
+    if not isinstance(raw["stock"], list):
+        issues.append("stock: must be a list")
+    else:
+        for i, entry in enumerate(raw["stock"]):
+            name = f"stock[{i}]"
+            if isinstance(entry, str) or not topology_setup._check_keys(
+                    entry, _STOCK, name, issues):
+                continue
+            for key in ("thickness_mm", "price_EUR_per_kg", "max_layers"):
+                if key in entry:
+                    number(entry[key], f"{name}.{key}")
+            for key in ("id", "name", "form"):
+                if not isinstance(entry.get(key, ""), str):
+                    issues.append(f"{name}.{key}: must be text")
+            if not isinstance(entry["material"], dict):
+                issues.append(f"{name}.material: must be an object")
+            if entry.get("sheet_mm") is not None:
+                numbers(entry["sheet_mm"], f"{name}.sheet_mm")
+                if isinstance(entry["sheet_mm"], list) and len(entry["sheet_mm"]) != 2:
+                    issues.append(f"{name}.sheet_mm: must be two lengths in mm")
+    if not isinstance(raw["load_cases"], list):
+        return [*issues, "load_cases: must be a list"]
+    return issues + topology_setup.format_issues(plate_setup(raw))
+
+
 def parse(raw: dict[str, Any], library: dict[str, Any]) -> FabricationSetup:
     """Validate a fabrication setup. Raises SetupError listing all issues."""
     issues: list[str] = []
@@ -104,8 +217,7 @@ def parse(raw: dict[str, Any], library: dict[str, Any]) -> FabricationSetup:
         raise SetupError([f"schema_version: a fabrication setup needs {SCHEMA_VERSION}, got "
                           f"{raw['schema_version']}"])
     env = raw["envelope"]
-    topology_setup._check_keys(env, {"width_mm": True, "height_mm": True, "max_depth_mm": True},
-                               "envelope", issues)
+    topology_setup._check_keys(env, _ENVELOPE, "envelope", issues)
     if issues:
         raise SetupError(issues)
     for key in ("width_mm", "height_mm", "max_depth_mm"):
@@ -194,7 +306,9 @@ def _strips(catalogue: dict[str, Any], h: float, issues: list[str]) -> dict[str,
 
 def plate_setup(raw: dict[str, Any]) -> dict[str, Any]:
     """The geometry, supports and loads as a topology setup for a plate of 1 mm thickness."""
-    env, h = raw["envelope"], raw["element_size_mm"]
+    env, h, requirements = raw["envelope"], raw["element_size_mm"], raw.get("requirements")
+    if not isinstance(requirements, dict):  # reported on its own
+        requirements = {}
     cases = [{"weight": 1.0, **lc} if isinstance(lc, dict) else lc for lc in raw["load_cases"]]
     return {
         "schema_version": 1,
@@ -205,14 +319,13 @@ def plate_setup(raw: dict[str, Any]) -> dict[str, Any]:
         "preserved_regions": raw.get("preserved_regions", []),
         "keep_out_regions": raw.get("keep_out_regions", []),
         "supports": raw["supports"], "load_cases": cases,
-        "settings": {k: raw.get("requirements", {}).get(k, _DEFAULTS["requirements"][k])
+        "settings": {k: requirements.get(k, _DEFAULTS["requirements"][k])
                      for k in ("factor_of_safety", "fitting_factor")},
     }
 
 
 def _processes(given: Any, issues: list[str]) -> dict[str, dict[str, Any]]:
-    with open(DATA / "processes.json", encoding="utf-8") as fh:
-        table: dict[str, dict[str, Any]] = json.load(fh)["processes"]
+    table = default_processes()
     if not isinstance(given, dict):
         issues.append("processes: must be an object")
         return table
@@ -240,8 +353,7 @@ def _processes(given: Any, issues: list[str]) -> dict[str, dict[str, Any]]:
 
 def _stock(entries: Any, library: dict[str, Any], max_layers: int,
            issues: list[str]) -> list[Stock]:
-    with open(DATA / "stock.json", encoding="utf-8") as fh:
-        known = {s["id"]: s for s in json.load(fh)["stock"]}
+    known = stock_library()
     if not isinstance(entries, list):
         issues.append("stock: must be a list")
         return []
@@ -254,9 +366,7 @@ def _stock(entries: Any, library: dict[str, Any], max_layers: int,
                 continue
             entry = known[entry]
         if not topology_setup._check_keys(
-                entry, {"id": True, "name": False, "material": True, "form": True,
-                        "thickness_mm": True, "price_EUR_per_kg": True, "max_layers": False,
-                        "sheet_mm": False}, name, issues):
+                entry, _STOCK, name, issues):
             continue
         before = len(issues)
         if entry["form"] != "plate":

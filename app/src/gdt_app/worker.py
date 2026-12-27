@@ -36,7 +36,8 @@ def _listen(stop: threading.Event) -> None:
 
 
 def run(setup_path: str, out_dir: str, stop: threading.Event) -> None:
-    from gdt import SetupError, api, events
+    from gdt import SetupError, api, events, fabrication
+    from gdt.setup import load
 
     last_design = 0.0
 
@@ -44,6 +45,9 @@ def run(setup_path: str, out_dir: str, stop: threading.Event) -> None:
         send("progress", iteration=iteration, compliance=compliance)
         if stop.is_set():
             raise KeyboardInterrupt
+
+    def searched(count: int, cost: float) -> None:
+        progress(count, cost, 0.0, 0.0)
 
     def listener(event: events.Event) -> None:
         nonlocal last_design
@@ -58,7 +62,11 @@ def run(setup_path: str, out_dir: str, stop: threading.Event) -> None:
             last_design = time.monotonic()
 
     try:
-        api.run(setup_path, out_dir, progress=progress, listener=listener)
+        setup = load(setup_path)
+        if fabrication.is_fabrication(setup):
+            fabrication.run(setup, out_dir, progress=searched, listener=listener)
+        else:
+            api.run(setup, out_dir, progress=progress, listener=listener)
     except SetupError as err:
         send("failed", message="The setup cannot be solved:\n" + "\n".join(err.issues))
     else:

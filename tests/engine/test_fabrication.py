@@ -12,7 +12,7 @@ import pytest
 
 import gdt_check
 from gdt import cli, materials
-from gdt.fabrication import catalogue, optimize, parse, search
+from gdt.fabrication import catalogue, optimize, parse, search, validate
 from gdt.fabrication.plate import Buckling
 from gdt.setup import SetupError
 
@@ -242,6 +242,42 @@ def test_no_part_found_makes_no_claim() -> None:
 def test_invalid_setups_say_why(change: dict[str, Any], message: str) -> None:
     with pytest.raises(SetupError, match=message):
         optimize(bracket(**change))
+
+
+@pytest.mark.parametrize("change, item", [
+    ({"stock": 5}, "stock"), ({"stock": [{"id": "a"}]}, "stock[0]"),
+    ({"processes": {"cut": {"per_unit_min": "fast"}}}, "processes"),
+    ({"weighting": {"labour_EUR_per_h": None}}, "weighting"),
+    ({"catalogue": {"strips": {"columns": "x"}}}, "catalogue"),
+    ({"requirements": []}, "requirements"), ({"element_size_mm": 0}, "envelope"),
+    ({"supports": [{"fix": "z"}]}, "supports[0]"), ({"load_cases": 1}, "load_cases"),
+])
+def test_wrong_kinds_of_values_are_named_not_raised(change: dict[str, Any], item: str) -> None:
+    result = validate(bracket(**change))
+    assert not result.readable and not result.solvable
+    assert item in {i.item for i in result.issues}
+
+
+def test_validate_finds_what_optimize_would_refuse() -> None:
+    assert validate(bracket()).solvable
+    bad = validate(bracket(supports=[]))
+    assert bad.readable and not bad.solvable
+
+
+@pytest.mark.parametrize("calls", [1, 5])
+def test_stopping_early_gives_an_honest_gap(calls: int) -> None:
+    seen: list[float] = []
+
+    def stop(tested: int, cost: float) -> None:
+        seen.append(cost)
+        if len(seen) >= calls:
+            raise KeyboardInterrupt
+    phases: list[Any] = []
+    cert = optimize(bracket(force=30000.0), progress=stop, listener=phases.append).certificate
+    assert cert["proof"]["stopped_early"] and cert["proof"]["gap"] > 0
+    assert [p.name for p in phases] == ["one-piece parts", "welded strips", "finer mesh"]
+    report = gdt_check.check(cert, material_library=LIBRARY)
+    assert report.passed, report.summary()
 
 
 def test_command_line_writes_the_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
