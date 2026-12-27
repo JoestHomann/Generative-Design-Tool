@@ -17,7 +17,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import binary_dilation, gaussian_filter
 
-from . import binarize, fem, laminate, members, optimizer, setup
+from . import binarize, fem, laminate, members, optimizer, setup, shape_bounds
 from .binarize import Binary
 from .optimizer import OptimizerResult, Progress
 from .setup import Problem
@@ -80,7 +80,8 @@ def design(problem: Problem, model: fem.Model,
             break
         candidates.append(attempt(base, base_model, start, stages))
     interrupted = candidates[-1][0].interrupted
-    best, binary = _stiffest(candidates)
+    best, binary = (_best_proven(problem, candidates) if base is problem
+                    else _stiffest(candidates))
     base_model.release()
 
     for level in reversed(levels[:-1]):
@@ -101,7 +102,8 @@ def design(problem: Problem, model: fem.Model,
                 refined.append(attempt(level, level_model, _softened(source, level),
                                        optimizer.STAGES_REFINE, active))
                 interrupted = refined[-1][0].interrupted
-        best, binary = _stiffest(refined)
+        best, binary = (_best_proven(problem, refined) if level is problem
+                        else _stiffest(refined))
         candidates = [(best, binary)]
         level_model.release()
     if interrupted and len(levels) > 1:
@@ -133,6 +135,23 @@ def _finished(problem: Problem, model: fem.Model, best: OptimizerResult, binary:
 
 def _stiffest(candidates: list[tuple[OptimizerResult, Binary]]) -> tuple[OptimizerResult, Binary]:
     return min(candidates, key=lambda c: c[1].compliance)
+
+
+def _best_proven(problem: Problem, candidates: list[tuple[OptimizerResult, Binary]]
+                 ) -> tuple[OptimizerResult, Binary]:
+    """For the mesh of the certificate: by the proven compliance, because that decides the gap.
+    The finite-element value makes thin members look too stiff, so it only decides where the
+    proof does not apply. On coarser meshes it is the better guide: the stepped borders that
+    make thin members look bad in the proof get finer with the next mesh."""
+    if len(candidates) == 1:
+        return candidates[0]
+
+    def rank(candidate: tuple[OptimizerResult, Binary]) -> tuple[float, float]:
+        binary = candidate[1]
+        proven = (shape_bounds.proven_compliance(problem, binary.design) if binary.feasible
+                  else None)
+        return np.inf if proven is None else proven, binary.compliance
+    return min(candidates, key=rank)
 
 
 def _laminates(base: Problem, spacings: tuple[float, ...]) -> list[NDArray[np.float64]]:

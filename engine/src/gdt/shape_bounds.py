@@ -472,6 +472,22 @@ def airy_energy(problem: Problem, design: BoolArray, phi: FloatArray, nu: float)
     return float(np.einsum("ei,ij,ej->", local, airy_stiffness(nu), local))
 
 
+def proven_compliance(problem: Problem, design: BoolArray) -> float | None:
+    """Upper bound on the design's exact compliance, from stress fields on its own mesh. None
+    if the proof does not cover this setup or design."""
+    if topology.corner_contacts(design, problem.nx, problem.ny).any():
+        return None
+    nu = problem.material.poissons_ratio
+    try:
+        energy = sum(lc.weight * airy_energy(problem, design, equilibrated_airy(
+            problem, design, edges, nu), nu)
+            for lc, edges in zip(problem.load_cases, boundary(problem)))
+    except (NotApplicable, RuntimeError):
+        return None
+    value = float(energy) / (problem.material.youngs_modulus_MPa * problem.thickness)
+    return value if np.isfinite(value) else None
+
+
 # ---------------------------------------------------------------- lower bound
 
 

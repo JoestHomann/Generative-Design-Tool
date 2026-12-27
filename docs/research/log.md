@@ -162,12 +162,13 @@ Certified and checked with the code of this cycle: `beam_half_12mm.json` 4.73 %,
 
 Certified and checked with the code of this cycle: `clamped_two_loads.json` 9.34 %, `bridge_two_loads.json` 8.91 %, `beam_half.json` 4.03 %. The other examples were not run again.
 
+**48. Should the certified upper bound choose between starts?** Only on the mesh of the certificate. On 120 × 40 with 30 % material two designs differ by 0.05 % in finite elements, but by 2.7 % in the certified upper bound. Rounding, and with it the number of threads, decided which one won: a gap of 23 % or 26 %. On that mesh the certified bound now decides, which costs about 0.05 s per design there. On coarser meshes the finite elements still decide: choosing by the certified bound there gave 4.31 % for `beam_half.json` (4.03 % with the old rule, on the same machine), because thin members look bad on a coarse mesh and good on the next one.
+
 ## Open questions
 
 - More margin at 30 % material, for example by a second halving where memory allows.
 - Several load cases: still 9 %. The cost of fading out the coupling at the supports takes most of the gain. Can it depend on y as well, or can the supports be treated better?
 - Couplings on rollers (ADR 0007)?
 - Minimum member sizes at 30 % material, and a minimum size for holes.
-- Choose between starts by the certified upper bound instead of the finite-element value (entry 25)?
 - Starts for several load cases.
 - Beam with both ends clamped at 50 %: build in the case split of entry 20, or a finer mesh?
