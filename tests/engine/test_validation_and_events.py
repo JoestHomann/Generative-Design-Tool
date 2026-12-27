@@ -9,16 +9,18 @@ from typing import Any
 import pytest
 from setups import cantilever, tension_bar
 
-from gdt import api, events
+from gdt import api, events, fabrication
+from gdt.setup import load
 
 EXAMPLES = sorted((Path(__file__).parents[2] / "examples").glob("*.json"))
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.stem)
 def test_examples_are_solvable(path: Path) -> None:
-    result = api.validate(path)
+    from_plate = fabrication.is_fabrication(load(path))
+    result = fabrication.validate(path) if from_plate else api.validate(path)
     assert result.solvable and result.readable
-    assert (result.no_shape_proof is not None) == (path.stem == "bracket")
+    assert (result.no_shape_proof is not None) == (from_plate or path.stem == "bracket")
 
 
 def test_issue_names_the_item_it_is_about() -> None:
