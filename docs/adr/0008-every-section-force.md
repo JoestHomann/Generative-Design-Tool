@@ -17,16 +17,23 @@ For a given force c the first-order field is known at both ends of every line, s
    No grid has to be fine enough for this to be valid. A coarse one only gives a lower value.
 2. **Outside a box.** If one component of c lies beyond a limit, the plain relaxation with this condition is already good enough, because such a detour costs stiffness in every shape.
 
-The engine finds the most favourable force with Newton's method (the derivative of the bound is −2 t), places the box, a ring of points and the corners, and divides the triangles with the lowest values further. Only the proof at the most favourable force uses the finest mesh, the others stay on coarser ones.
+The engine finds the most favourable force with Newton's method (the derivative of the bound is −2 t plus that of the known boundary terms), places the box, a ring of points and the corners, and divides the triangles with the lowest values further. The proof at the most favourable force uses the finest mesh. Of the others only those that decide the minimum are carried to finer meshes.
 
 The checker recomputes every point and every limit. It checks that the triangles cover the box: none is flat, and every edge lies on the border of the box or belongs to exactly two triangles on opposite sides.
 
 ## Results
 
-RESULTS
+Beam with both ends clamped, 50 % material:
+
+| Mesh | Certified gap with ADR 0003 | Now |
+| --- | --- | --- |
+| 960 × 320 | 6.53 % | 5.43 % (new lower bound with the earlier design) |
+| 1920 × 640 | not run | **4.53 %** (certified and checked) |
+
+The value for every force lies only 0.1 % below the proof for the most favourable force alone. About 20 points suffice.
 
 ## Consequences
 
 - One load case only. Two load cases have four unknown force components. The prototype gained 2.7 % instead of 2.2 % there, too little for the many more points; ADR 0003 stays in use for them.
 - Certificates of such parts have the method `translation for every section force` with `points`, `cells` and `outside`. Older certificates keep their form.
-- COST
+- The lower bound for 960 × 320 takes about 8 minutes on four cores. The whole run on 1920 × 640 took 50 minutes with other work alongside. Its certificate has 161 MB, because every point stores its fields. The checker needs 1.5 minutes for it.

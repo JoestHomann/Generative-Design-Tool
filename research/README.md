@@ -24,3 +24,5 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `member_sizes.py`, `finish_schedules.py` | Gap and true member widths for minimum sizes; ways to finish a design |
 | `pic.py` | Pictures of designs |
 | `strip_parts.py`, `sheet_parts.py` | Fabrication mode: cheapest part from 5 mm plate, welded from strips or cut in one piece |
+| `known_force.py` | Lower bound for given section forces, the prototype of ADR 0008 |
+| `panel_spacings.py` | Bar spacings and first meshes for the clamped panel with 30 % |

@@ -17,6 +17,7 @@ import pytest
 
 import gdt
 import gdt_check
+from gdt import section_force
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 from setups import (bracket, bridge, cantilever, clamped_panel_on, clamped_shear_panel,  # noqa: E402
@@ -349,8 +350,10 @@ BRIDGE_TAMPERING = {
 
 @pytest.fixture(scope="module")
 def bridge_certificates() -> dict[str, dict[str, Any]]:
-    return {kind: json.loads(json.dumps(gdt.optimize(bridge(kind, 0.4)).certificate))
-            for kind in ("pads", "ends", "end and pad")}
+    with pytest.MonkeyPatch.context() as patch:    # fewer points: a weaker proof, but faster
+        patch.setattr(section_force, "SHORTFALL", 0.02)
+        return {kind: json.loads(json.dumps(gdt.optimize(bridge(kind, 0.4)).certificate))
+                for kind in ("pads", "ends", "end and pad")}
 
 
 @pytest.mark.parametrize("kind", ["pads", "ends", "end and pad"])

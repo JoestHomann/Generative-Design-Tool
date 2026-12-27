@@ -17,7 +17,7 @@ Goal: a certified gap of at most 5 % against every shape, for all typical setups
 | Beam on two clamped feet | 30 % | 2.3 % (480 × 160, experiment) | met, not yet certified |
 | Beam, clamped end and foot | 50 % | 4.2 % (960 × 320) | met |
 | Beam, both ends clamped | 70 % | 4.7 % (480 × 160) | met |
-| Beam, both ends clamped | 50 % | 6.8 % (960 × 320) | open |
+| Beam, both ends clamped | 50 % | 4.5 % (1920 × 640) | met |
 | Clamped panel, two load cases | 50 % | 9.3 % (640 × 320) | open |
 | Beam on two clamped feet, two load cases | 50 % | 8.9 % (480 × 160) | open |
 
@@ -164,6 +164,16 @@ Certified and checked with the code of this cycle: `clamped_two_loads.json` 9.34
 
 **48. Should the certified upper bound choose between starts?** Only on the mesh of the certificate. On 120 × 40 with 30 % material two designs differ by 0.05 % in finite elements, but by 2.7 % in the certified upper bound. Rounding, and with it the number of threads, decided which one won: a gap of 23 % or 26 %. On that mesh the certified bound now decides, which costs about 0.05 s per design there. On coarser meshes the finite elements still decide: choosing by the certified bound there gave 4.31 % for `beam_half.json` (4.03 % with the old rule, on the same machine), because thin members look bad on a coarse mesh and good on the next one.
 
+**49. Can the unknown section force be split into cases without a fine grid?** Yes, see ADR 0008. Proofs for a few given forces combine to one for every force in between, with an error that is known exactly. For the beam with both ends clamped at 50 % the lower bound rises by 2.6 % instead of 1.4 % over the plain one (120 × 40).
+
+**50. Three mistakes on the way.** All of them cost sharpness, not validity, so no check failed. First, the search for the most favourable force left out that the known boundary terms also depend on it, and ended beside the minimum. It showed when the bound was plotted against its supposed derivative. Second, points near the minimum took full steps in their reference fields. These overshoot (7.178, then 7.150 and 7.171). A quarter step gives 7.183 at once, and two rounds are enough. Third, the points near the minimum stayed on too coarse a mesh. Together the gap on 960 × 320 fell from 5.9 % to 5.4 %.
+
+**51. How much does the mesh of the lower bound matter here?** The proof for the most favourable force gives 7.175 (million N²) on 240 × 80, 7.211 on 480 × 160, 7.226 on 960 × 320 and 7.232 on 1920 × 640. Solving on a mesh or only improving the fields of the coarser one makes no difference.
+
+**52. Do the same steps help with two load cases?** Little. With four unknown force components the prototype raised the bound by 2.7 % instead of 2.2 % (60 × 20). Not built in.
+
+Certified and checked with the code of this cycle: `both_ends_half.json` 4.53 % (50 min, with other work alongside).
+
 ## Open questions
 
 - More margin at 30 % material, for example by a second halving where memory allows.
@@ -171,4 +181,3 @@ Certified and checked with the code of this cycle: `clamped_two_loads.json` 9.34
 - Couplings on rollers (ADR 0007)?
 - Minimum member sizes at 30 % material, and a minimum size for holes.
 - Starts for several load cases.
-- Beam with both ends clamped at 50 %: build in the case split of entry 20, or a finer mesh?

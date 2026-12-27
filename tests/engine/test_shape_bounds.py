@@ -135,7 +135,9 @@ LAYOUTS = ["pads", "ends", "end and pad"]
 
 
 @pytest.mark.parametrize("kind", ["ends", "end and pad"])
-def test_translation_between_supports_beats_the_plain_bound(kind: str) -> None:
+def test_translation_between_supports_beats_the_plain_bound(
+        kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(section_force, "SHORTFALL", 0.01)     # a weaker proof, but faster
     b = shape_bounds(bridge(kind, budget=0.4))
     assert b["status"] == "certified"
     assert b["method"] == "translation for every section force"
