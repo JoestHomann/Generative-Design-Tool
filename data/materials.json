@@ -79,6 +79,9 @@
     },
     "steel-density": {
       "citation": "Usual engineering value for carbon steel, 7850 kg/m^3 (EN 1991-1-1:2002, Table A.4 gives 77.0 to 78.5 kN/m^3)."
+    },
+    "EN-1993-1-8": {
+      "citation": "EN 1993-1-8:2005, 4.5.3.3 Simplified method for the design resistance of fillet welds, and Table 4.1 Correlation factor beta_w (S235: 0.8, S355: 0.9)."
     }
   },
   "materials": [
@@ -720,6 +723,10 @@
         ],
         "ReH_MPa": 235,
         "Rm_MPa": 360
+      },
+      "fillet_weld": {
+        "beta_w": 0.8,
+        "source": "EN-1993-1-8"
       }
     },
     {
@@ -753,6 +760,10 @@
         ],
         "ReH_MPa": 355,
         "Rm_MPa": 470
+      },
+      "fillet_weld": {
+        "beta_w": 0.9,
+        "source": "EN-1993-1-8"
       }
     }
   ]

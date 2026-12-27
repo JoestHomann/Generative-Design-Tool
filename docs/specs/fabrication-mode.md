@@ -1,6 +1,6 @@
 # Spec: fabrication mode (material and labour)
 
-Status: steps 1 to 3 of the build order implemented for the command line, the rest open · 2026-12-27 · Extends `docs/requirements.md`; the desktop app has its own spec
+Status: steps 1 to 4 of the build order implemented for the command line, the rest open · 2026-12-27 · Extends `docs/requirements.md`; the desktop app has its own spec
 
 ## Problem
 
@@ -27,7 +27,7 @@ A second mode next to topology optimization. The user defines the available stoc
 Flat parts loaded in their plane, as in the topology mode. A part has one or more layers of plate. Two kinds of construction compete:
 
 1. **One piece:** an outline cut from plate, with cut-outs, in one or more identical layers.
-2. **Joined strips:** straight strips of plate, welded or bolted where they meet.
+2. **Joined strips:** straight strips of plate, welded where they meet. Bolted joints come later.
 
 Later: folded parts, parts with plates in several planes (ribs, box sections), bar and tube stock, nesting on real sheets, curved outlines.
 
@@ -49,9 +49,9 @@ A small stock library ships with the engine (`gdt/fabrication/data/stock.json`).
 | `price_EUR_per_kg` | Used in the cost |
 | `max_layers` | Optional limit on stacked layers |
 
-A part may mix thicknesses of one material. If several materials are allowed, each is solved separately and the cheapest part wins, so no mixed-material welds are proposed.
+A part uses one entry of the stock. With several entries, each is solved separately and the cheapest part wins, so no mixed-material welds are proposed. Mixed thicknesses in one part can come later.
 
-The material library has S235JR and S355J2 with the minimum strengths of EN 10025-2 for 3 to 16 mm.
+The material library has S235JR and S355J2 with the minimum strengths of EN 10025-2 for 3 to 16 mm, and the correlation factors for fillet welds of EN 1993-1-8. Materials without weld data are only offered in one piece.
 
 ### Processes and time model
 
@@ -88,7 +88,16 @@ The objective is one cost: labour at an hourly rate plus material at a price per
 
 **One piece.** The outlines form a finite list. Material and work of each follow from its geometry without a stress analysis. The list is sorted by cost and tested from the cheapest upwards. The first part that meets every requirement is the best one in the list, because all cheaper ones were tested and failed.
 
-**Joined strips.** All candidate strips between points of a grid, each with a width and number of layers, form a mixed-integer linear program. Choosing a strip and using a joint are yes/no variables with their material and minutes as costs. Equilibrium holds for every load case; each strip force stays within its yield and buckling limits. The branch-and-bound search returns the best part and a lower bound for all others. Deflection limits fit in as well: energy is convex in the strip forces, so tangents approximate it from below and keep the lower bound valid. This follows known work on truss layouts (Fairclough and Gilbert, 2020).
+**Joined strips.** All candidate strips between points of a grid, each with a width and number of layers, form a mixed-integer linear program. Choosing a strip and using a joint are yes/no variables with their material and minutes as costs. The strips have to meet these rules:
+
+- They alone carry every load case as tension and compression, within the strength of strip and end welds and below the buckling load of a strip with hinged ends. End welds are fillets on both sides of 0.7 times the plate thickness, at least 3 mm.
+- They also carry a sideways force of 1 % of the largest load at every used joint, so no joint can fold.
+- They form a stable frame of hinged joints. At least as many strips meet at a joint as it has free directions; the same holds for any two joined joints and for all joints together.
+- No two strips cross, or meet at less than 15°.
+
+A branch-and-bound search returns the best part and a lower bound for all others. The idea of a layout optimization with yes/no choices follows work on trusses (Fairclough and Gilbert, 2020).
+
+The rules treat a strip as a hinged bar. The whole welded part then has to pass the same stress, deflection and buckling analysis as a one-piece part. A part that fails is excluded and the search continues.
 
 The cheaper of the two is the result, and the smaller of the two lower bounds applies to both.
 
@@ -107,9 +116,9 @@ The 5 % target can apply here too, with this narrower meaning. The app must neve
 ### Independent check
 
 - **One piece:** the checker lists the catalogue itself, recomputes the costs and confirms that every cheaper outline fails.
-- **Joined strips:** the engine stores its search tree. For each end of the tree it stores one multiplier per constraint. From these the checker computes a valid lower bound with plain arithmetic, without an optimizer, and confirms that the ends cover all cases. General MILP certificates work on the same principle (VIPR: Cheung, Gleixner and Steffy, 2017).
+- **Joined strips:** the engine stores its search tree. For each end of the tree it stores one multiplier per constraint. The checker writes down strips, costs and constraints itself. It computes a valid lower bound from the multipliers with plain arithmetic, without an optimizer, confirms that the ends cover all cases, and confirms that every excluded part really fails. General MILP certificates work on the same principle (VIPR: Cheung, Gleixner and Steffy, 2017).
 
-Joined strips are not implemented yet. HiGHS, the solver in SciPy, does not export its tree. The engine therefore needs its own small branch-and-bound around the linear programs.
+HiGHS does not export its tree, so the engine has its own branch-and-bound around the linear programs.
 
 ## Experiment
 
@@ -143,7 +152,19 @@ What this shows:
 | Cheaper parts tested | 1,374, of which 127 fail only by buckling |
 | Time | 41 s to search, 24 s to check independently (one core) |
 
-Buckling sets the size of this part: stress reaches only 127 of 235 MPa.
+Buckling sets the size of this part: stress reaches only 127 of 235 MPa. The best welded part found for the same task takes 46 min and 4.3 kg, 54.67 EUR instead of 9.10 EUR. No welded part of the catalogue costs less than 30.77 EUR.
+
+`examples/welded_frame.json` has to reach 900 mm with 10 mm offcuts of 700 × 300 mm, so no single piece fits. It carries 8 kN:
+
+| | |
+| --- | --- |
+| Part | Six strips, 40 mm wide, 7 mm end welds |
+| Labour and material | 51 min, 10.6 kg, 72.39 EUR |
+| Gap within the catalogue | 1.9 % |
+| Stress and buckling | 81 of 235 MPa; factor 1.82, needed 1.5 |
+| Time | 2.4 s to search (one core) |
+
+The stable-frame rule matters most for the bound. Without it as a constraint of its own, the search stops at its limit of 200 nodes with a gap of 250 %.
 
 ## Technical decisions
 
@@ -170,7 +191,7 @@ Buckling sets the size of this part: stress reaches only 127 of 235 MPa.
 ## Acceptance
 
 - For the bracket above, the tool returns a part from 5 mm plate, its cutting list and its work steps, and the checker confirms the claim.
-- Small catalogues solved by trying every part give the same optimum.
+- Small catalogues solved by trying every part give the same optimum. Tested for welded strips; the one-piece search tries every cheaper part anyway.
 - Removing a process never returns a part that needs it.
 - Every reported part passes strength and buckling when re-analysed on a finer mesh.
 - Sheet stock of 5 mm never leads to a thickness that is not a multiple of 5 mm.

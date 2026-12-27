@@ -21,12 +21,14 @@ _KEYS = {"schema_version": True, "mode": True, "envelope": True, "element_size_m
          "stock": True, "keep_out_regions": False, "preserved_regions": False, "supports": True,
          "lateral_supports": False, "load_cases": True, "requirements": False,
          "processes": False, "weighting": False, "catalogue": False}
+_STRIPS: dict[str, Any] = {"columns": 5, "rows": 3, "widths_mm": None, "max_nodes": 200,
+                           "gap": 0.02}
 _RATES = ("per_job_min", "per_piece_min", "per_unit_min")
 _DEFAULTS: dict[str, dict[str, Any]] = {
     "requirements": {"factor_of_safety": 1.5, "fitting_factor": 1.15, "max_deflection_mm": None},
     "weighting": {"labour_EUR_per_h": 60.0, "offcut_fraction": 0.15, "count_cut_outs": False},
     "catalogue": {"outline_step_mm": None, "stations": 2, "max_layers": 3, "min_web_mm": None,
-                  "max_analyses": 3000},
+                  "max_analyses": 3000, "kinds": ["one piece", "strips"], "strips": {}},
 }
 
 
@@ -143,6 +145,8 @@ def parse(raw: dict[str, Any], library: dict[str, Any]) -> FabricationSetup:
         if n < 1 or abs(n * catalogue["outline_step_mm"] - env["height_mm"]) > 1e-6:
             issues.append("catalogue.outline_step_mm: the height must be a multiple of it")
 
+    catalogue["strips"] = _strips(catalogue, h, issues)
+
     processes = _processes(raw.get("processes", {}), issues)
     stock = _stock(raw["stock"], library, catalogue["max_layers"] if not issues else 1, issues)
     lateral = _lateral(raw, issues)
@@ -161,6 +165,31 @@ def parse(raw: dict[str, Any], library: dict[str, Any]) -> FabricationSetup:
         raise SetupError(issues)
     return FabricationSetup(problems, stock, float(env["max_depth_mm"]), lateral, processes,
                             requirements, weighting, catalogue, raw)
+
+
+def _strips(catalogue: dict[str, Any], h: float, issues: list[str]) -> dict[str, Any]:
+    kinds = catalogue["kinds"]
+    if not isinstance(kinds, list) or not kinds or not set(kinds) <= {"one piece", "strips"}:
+        issues.append("catalogue.kinds: must list 'one piece', 'strips' or both")
+    given = catalogue["strips"]
+    if not isinstance(given, dict):
+        issues.append("catalogue.strips: must be an object")
+        return dict(_STRIPS)
+    issues += [f"catalogue.strips.{k}: unknown field" for k in given if k not in _STRIPS]
+    out = {**_STRIPS, **{k: v for k, v in given.items() if k in _STRIPS}}
+    for key, least in (("columns", 2), ("rows", 1), ("max_nodes", 1)):
+        if not isinstance(out[key], int) or out[key] < least:
+            issues.append(f"catalogue.strips.{key}: must be a whole number >= {least}")
+    _number(out, "gap", "catalogue.strips", issues, zero=True)
+    if out["widths_mm"] is None:
+        out["widths_mm"] = [k * h for k in (2, 3, 4, 6)]
+    widths = out["widths_mm"]
+    if not isinstance(widths, list) or not widths or not all(
+            isinstance(w, (int, float)) and w >= 2 * h - 1e-9 for w in widths):
+        issues.append(f"catalogue.strips.widths_mm: must be widths of at least two elements "
+                      f"({2 * h:g} mm)")
+        out["widths_mm"] = [2 * h]
+    return out
 
 
 def plate_setup(raw: dict[str, Any]) -> dict[str, Any]:

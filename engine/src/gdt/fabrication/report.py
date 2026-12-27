@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
+import shapely
+
+from . import strips
+
 
 def markdown(cert: dict[str, Any]) -> str:
     proof = cert["proof"]
@@ -18,7 +23,7 @@ def markdown(cert: dict[str, Any]) -> str:
     lines += [
         "![Part](part.svg)", "", "## Result", "", "| | |", "| --- | --- |",
         f"| Stock | {stock['name']} |",
-        f"| Pieces | {part['layers']} identical, {part['depth_mm']:g} mm deep in total |",
+        f"| Pieces | {_pieces(part)} |",
         f"| Labour | {part['minutes']:.1f} min |",
         f"| Material | {part['material_kg']:.2f} kg, including "
         f"{100 * cert['weighting']['offcut_fraction']:.0f} % offcut |",
@@ -32,11 +37,7 @@ def markdown(cert: dict[str, Any]) -> str:
     if any(s["origin"] == "assumption" for s in cert["work_steps"]):
         lines += ["", "Rates marked \"assumption\" are placeholders. The labour is only as "
                   "reliable as they are."]
-    lines += ["", "## Cutting list", "",
-              f"{part['layers']} × {stock['name']}, corners in mm (origin bottom left):", "",
-              "- Outline: " + ", ".join(f"({x:g}, {y:.4g})" for x, y in part["outer_mm"])]
-    lines += [f"- Cut-out {i + 1}: " + _extent(ring) for i, ring in
-              enumerate(part["cut_outs_mm"])]
+    lines += ["", "## Cutting list", "", *_cutting_list(part, stock["name"])]
     fine, limit = checks["finer_mesh"], checks["max_deflection_mm"]
     lines += ["", "## Strength and buckling", "",
               "| | Part | Finer mesh | Limit |", "| --- | --- | --- | --- |",
@@ -57,16 +58,47 @@ def markdown(cert: dict[str, Any]) -> str:
         rows = [{"label": "this part", "proven_best": True, **part}, *cert["alternatives"]]
         lines += [f"| {r['label']}{'' if r['proven_best'] else ' (best found)'} | "
                   f"{r['minutes']:.1f} min | {r['material_kg']:.2f} kg | {r['cost_EUR']:.2f} EUR | "
-                  f"{r['layers']} × {r['stock']} |" for r in rows]
+                  f"{_short(r)} |" for r in rows]
         lines += [""]
     lines += _rejected(proof) + ["## Model", ""]
+    lines += [f"- {n}" for n in proof["notes"]]
     lines += [f"- {a}" for a in cert["model"]["assumptions"]]
     lines += [f"- {w}" for w in stock["material"]["warnings"]]
     return "\n".join(lines) + "\n"
 
 
+def _pieces(part: dict[str, Any]) -> str:
+    if part["kind"] == "strips":
+        n = sum(s["layers"] for s in part["strips"])
+        return f"{n} strips welded together, up to {part['depth_mm']:g} mm deep"
+    return f"{part['layers']} identical, {part['depth_mm']:g} mm deep in total"
+
+
+def _cutting_list(part: dict[str, Any], stock: str) -> list[str]:
+    if part["kind"] == "strips":
+        rows = [f"| {n} | {s['layers']} | {s['length_mm']:.1f} × {s['width_mm']:g} mm | "
+                f"({s['from_mm'][0]:g}, {s['from_mm'][1]:g}) | "
+                f"({s['to_mm'][0]:g}, {s['to_mm'][1]:g}) |"
+                for n, s in enumerate(part["strips"], 1)]
+        return [f"From {stock}. Every strip reaches half its width past "
+                f"the joints at its ends; trim it where strips meet and at the envelope. The drawing shows them untrimmed where they meet. "
+                f"Weld every strip end on both sides with {part['weld_mm']:g} mm fillets.", "",
+                "| Strip | Pieces | Size | From (mm) | To (mm) |", "| --- | --- | --- | --- | --- |",
+                *rows]
+    out = [f"{part['layers']} × {stock}, corners in mm (origin bottom left):", "",
+           "- Outline: " + ", ".join(f"({x:g}, {y:.4g})" for x, y in part["outer_mm"])]
+    return out + [f"- Cut-out {i + 1}: " + _extent(ring)
+                  for i, ring in enumerate(part["cut_outs_mm"])]
+
+
 def _value(fine: dict[str, Any], key: str, digits: int) -> str:
     return f"{fine[key]:.{digits}f}" if key in fine else fine["problem"]
+
+
+def _short(part: dict[str, Any]) -> str:
+    if part["kind"] == "strips":
+        return f"{sum(s['layers'] for s in part['strips'])} strips of {part['stock']}"
+    return f"{part['layers']} × {part['stock']}"
 
 
 def _extent(ring: list[list[float]]) -> str:
@@ -87,16 +119,30 @@ def svg(cert: dict[str, Any]) -> str:
     w, h = env["width_mm"], env["height_mm"]
     pad = 0.05 * max(w, h)
 
-    def path(ring: list[list[float]]) -> str:
+    def path(ring: Any) -> str:
         return "M" + " L".join(f"{x:.3f},{h - y:.3f}" for x, y in ring) + " Z"
 
-    d = " ".join(path(r) for r in [part["outer_mm"], *part["cut_outs_mm"]])
     line = max(w, h) / 400
+    if part["kind"] == "strips":
+        shapes, labels = [], []
+        for n, s in enumerate(part["strips"], 1):
+            (x0, y0), (x1, y1) = s["from_mm"], s["to_mm"]
+            blank = strips.outline(np.array([x0, y0]), np.array([x1, y1]), s["width_mm"],
+                                   s["width_mm"] / 2)
+            inside = shapely.intersection(blank, shapely.box(0, 0, w, h))
+            shapes.append(path(list(inside.exterior.coords[:-1])))
+            labels.append(f'<text x="{(x0 + x1) / 2:g}" y="{h - (y0 + y1) / 2 + 3 * line:g}" '
+                          f'font-family="sans-serif" font-size="{8 * line:g}" '
+                          f'text-anchor="middle" fill="white">{n}</text>')
+    else:
+        shapes = [" ".join(path(r) for r in [part["outer_mm"], *part["cut_outs_mm"]])]
+        labels = []
+    body = "\n".join([f'<path d="{d}" fill="#4a5a6a" fill-rule="evenodd" stroke="#111" '
+                      f'stroke-width="{line:g}"/>' for d in shapes] + labels)
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{-pad:g} {-pad:g} '
             f'{w + 2 * pad:g} {h + 2 * pad:g}" width="800">\n'
             f'<rect x="{-pad:g}" y="{-pad:g}" width="{w + 2 * pad:g}" height="{h + 2 * pad:g}" '
             f'fill="white"/>\n'
             f'<rect width="{w:g}" height="{h:g}" fill="none" stroke="#999" '
             f'stroke-width="{line:g}" stroke-dasharray="{4 * line:g}"/>\n'
-            f'<path d="{d}" fill="#4a5a6a" fill-rule="evenodd" stroke="#111" '
-            f'stroke-width="{line:g}"/>\n</svg>\n')
+            f'{body}\n</svg>\n')

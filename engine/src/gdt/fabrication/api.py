@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -14,8 +15,8 @@ import numpy as np
 from .. import materials
 from .. import setup as topology_setup
 from .._version import __version__
-from . import catalogue, report, search
-from .setup import FabricationSetup, parse, plate_setup
+from . import catalogue, report, search, strips
+from .setup import FabricationSetup, Stock, parse, plate_setup
 
 TARGET_GAP = 0.05
 STRETCH_GAP = 0.02
@@ -30,7 +31,11 @@ ASSUMPTIONS = [
     "the mesh. Partly filled elements count with their share of material, and stress is read "
     "where at least half of the element is filled.",
     "Buckling is linear, of the perfectly flat plate, without welding distortion.",
-    "Not checked: fatigue, weld strength, distortion, bolts and other connections.",
+    "Welded strips: the strips alone carry the loads as tension and compression between joints, "
+    "with end welds on both sides sized for them; the whole welded part is then analysed like a "
+    "one-piece part, as if the strips were one body.",
+    "Not checked: fatigue, weld distortion, heat-affected zones, stitches between layers, bolts "
+    "and the connection to other parts.",
 ]
 
 
@@ -49,22 +54,171 @@ def optimize(source: dict[str, Any] | str | Path, *,
     raw = topology_setup.load(source)
     library = materials.load_library(Path(material_library) if material_library else None)
     setup = parse(raw, library)
-    cat = catalogue.build(setup)
-    time, mass = catalogue.labour_and_mass(setup, cat)
-    price = np.array([o.stock.price for o in cat.options])
+    kinds = setup.catalogue["kinds"]
     rate = float(setup.weighting["labour_EUR_per_h"]) / 60
-    cost = rate * time + price * mass
+    found: list[_Found] = []
+    alternatives: list[_Found] = []
+    proof: dict[str, Any] = {"cheaper_parts_rejected": {}, "notes": []}
+    bounds: list[float] = []
+    cat = None
+    if "one piece" in kinds:
+        try:
+            cat = catalogue.build(setup)
+        except topology_setup.SetupError as err:
+            if "strips" not in kinds:
+                raise
+            proof["notes"].append("One piece: " + "; ".join(err.issues) + ".")
+    if cat is not None:
+        bounds.append(_one_piece(setup, cat, rate, progress, proof, found, alternatives))
+    if "strips" in kinds:
+        bounds += _strips(setup, rate, proof, found)
+    if not bounds:
+        raise topology_setup.SetupError(proof["notes"])
+
+    cert = _header(setup, raw, cat)
+    cert["proof"] = proof
+    if not found:
+        proof["status"] = "no part found"
+        proof["reason"] = ("No part in the catalogue meets the requirements."
+                           if all(math.isinf(b) for b in bounds)
+                           else "No part was found. If the catalogue holds one, it costs at least "
+                                f"{min(bounds):.4g} EUR.")
+        return Result(cert, setup)
+    best = min(found, key=lambda f: f.part["cost_EUR"])
+    cost = best.part["cost_EUR"]
+    lower = min(cost, *bounds)
+    cert["part"], cert["work_steps"] = best.part, best.steps
+    cert["checks"] = {
+        "allowed_stress_MPa": search.strength(setup, best.stock.material),
+        "required_buckling_factor": setup.requirements["factor_of_safety"],
+        "max_deflection_mm": setup.requirements["max_deflection_mm"],
+        **best.checks, "finer_mesh": _finer(setup, best)}
+    gap = (cost - lower) / lower
+    proof.update(
+        status="certified", cost_EUR=cost, lower_bound_EUR=lower, gap=gap,
+        gap_percent=100 * gap, target={
+            "gap_max": TARGET_GAP, "stretch_gap_max": STRETCH_GAP, "met": gap <= TARGET_GAP,
+            "stretch_met": gap <= STRETCH_GAP},
+        statement=(f"Under the stated rates, this part costs at most {100 * gap:.2f} % more than "
+                   f"the cheapest part in the catalogue ({_size(cert['catalogue'])}) that meets "
+                   f"the stated requirements on this mesh. Parts outside the catalogue are not "
+                   f"covered."))
+    for f in found:
+        if f is not best:
+            f.label = f"best {'welded strips' if f.part['kind'] == 'strips' else 'one piece'}"
+            alternatives.insert(0, f)
+    cert["alternatives"] = [{"label": f.label, **f.part, "checks": f.checks,
+                             "proven_best": f.proven} for f in alternatives]
+    return Result(cert, setup)
+
+
+@dataclass
+class _Found:
+    label: str
+    part: dict[str, Any]
+    steps: list[dict[str, Any]]
+    checks: dict[str, Any]
+    stock: Stock
+    proven: bool
+    analyse: Callable[[search.Analyser], search.Analysis]
+
+
+def _one_piece(setup: FabricationSetup, cat: catalogue.Catalogue, rate: float,
+               progress: Progress | None, proof: dict[str, Any], found: list[_Found],
+               alternatives: list[_Found]) -> float:
+    """Search the one-piece parts; returns the lower bound on their cost."""
+    time, mass = catalogue.labour_and_mass(setup, cat)
+    cost = rate * time + np.array([o.stock.price for o in cat.options]) * mass
     finder = search.Search(setup, cat)
     limit = int(setup.catalogue["max_analyses"])
+
+    def result(label: str, outcome: search.Outcome) -> _Found:
+        assert outcome.best is not None
+        i, k = outcome.best
+        o, piece = cat.options[k], cat.pieces[i]
+
+        def analyse(analyser: search.Analyser) -> search.Analysis:
+            fraction = analyser.fill(piece)
+            depth = o.layers * o.stock.thickness
+            return analyser.analyse(fraction, fraction * depth,
+                                    fraction * depth * o.stock.thickness ** 2)
+
+        part = {"kind": "one piece", "stock": o.stock.id, "layers": o.layers,
+                "depth_mm": o.layers * o.stock.thickness, "heights_mm": cat.heights[i].tolist(),
+                "minutes": float(time[i, k]), "material_kg": float(mass[i, k]),
+                "cost_EUR": float(cost[i, k]),
+                "outer_mm": [list(p) for p in piece.exterior.coords[:-1]],
+                "cut_outs_mm": [[list(p) for p in r.coords[:-1]] for r in piece.interiors]}
+        a = finder.done[i, o.stock.material.id]
+        return _Found(label, part, catalogue.work_steps(setup, cat, i, k),
+                      {**finder.values(i, k), "stress_at_mm": list(a.stress_at)}, o.stock,
+                      outcome.complete, analyse)
+
     outcome = finder.run(cost, limit, progress)
+    proof["cheaper_parts_rejected"] = outcome.rejected
+    proof["analysed_outlines"] = len(finder.done)
+    if outcome.best is not None:
+        found.append(result("best one piece", outcome))
+        for label, value in (("least labour", time), ("least material", mass)):
+            other = finder.run(value, max(1, limit // 3))
+            if other.best is not None:
+                alternatives.append(result(f"{label}, one piece", other))
+    return outcome.lower_bound
 
-    def part(found: tuple[int, int]) -> dict[str, Any]:
-        i, k = found
-        return {"stock": cat.options[k].stock.id, "layers": cat.options[k].layers,
-                "heights_mm": cat.heights[i].tolist(), "minutes": float(time[i, k]),
-                "material_kg": float(mass[i, k]), "cost_EUR": float(cost[i, k])}
 
-    cert: dict[str, Any] = {
+def _strips(setup: FabricationSetup, rate: float, proof: dict[str, Any],
+            found: list[_Found]) -> list[float]:
+    """Search the welded parts of every plate; returns the lower bounds on their cost."""
+    _, models, notes = strips.candidates(setup)
+    proof["notes"] += notes
+    proof["strips"] = []
+    cutoff = min([f.part["cost_EUR"] for f in found], default=math.inf)
+    opt, best, bounds = setup.catalogue["strips"], None, []
+    for model in models:
+        if not model.strips:
+            proof["notes"].append(f"{model.stock.name}: no strip fits between the points.")
+            continue
+        out = strips.solve(model, strips.analyser(setup, model.stock), rate, cutoff,
+                           opt["gap"], opt["max_nodes"])
+        proof["strips"].append(out.proof)
+        bounds.append(out.lower_bound)
+        if out.best is None or out.analysis is None:
+            continue
+        cutoff = min(cutoff, out.cost)
+        if best is not None and out.cost >= best.part["cost_EUR"]:
+            continue
+        steps, a, chosen = model.work_steps(out.best), out.analysis, out.best
+
+        def analyse(finer: search.Analyser, model: strips.Model = model,
+                    chosen: list[int] = chosen) -> search.Analysis:
+            return finer.analyse(*model.depths(chosen, finer))
+
+        best = _Found("best welded strips", {
+            "kind": "strips", "stock": model.stock.id,
+            "layers": max(model.strips[k].layers for k in chosen),
+            "depth_mm": max(model.strips[k].layers for k in chosen) * model.stock.thickness,
+            "minutes": sum(s["minutes"] for s in steps),
+            "material_kg": float(model.kg[chosen].sum()), "cost_EUR": out.cost,
+            "weld_mm": strips.weld_size(model.stock.thickness),
+            "strips": model.describe(chosen)}, steps,
+            {"stress_MPa": a.stress, "deflection_mm": a.deflection,
+             "buckling_factor": a.buckling, "stress_at_mm": list(a.stress_at)},
+            model.stock, out.lower_bound >= out.cost * (1 - 1e-9), analyse)
+    if best is not None:
+        found.append(best)
+    return bounds
+
+
+def _size(cat: dict[str, Any]) -> str:
+    parts = [f"{cat['parts']} parts in one piece"] if cat["parts"] else []
+    if "strips" in cat["kinds"]:
+        parts.append("all parts welded from its strips")
+    return " and ".join(parts)
+
+
+def _header(setup: FabricationSetup, raw: dict[str, Any],
+            cat: catalogue.Catalogue | None) -> dict[str, Any]:
+    return {
         "schema": "gdt-certificate", "schema_version": 1, "kind": "fabrication",
         "tool": {"name": "Generative Design Tool", "version": __version__},
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -77,78 +231,40 @@ def optimize(source: dict[str, Any] | str | Path, *,
                        "youngs_modulus_MPa": s.material.youngs_modulus_MPa,
                        "poissons_ratio": s.material.poissons_ratio,
                        "density_kg_m3": s.material.density_kg_m3,
+                       "weld_beta": s.material.weld_beta,
                        "allowables": s.material.allowables.to_dict()
                        if s.material.allowables else None,
                        "sources": s.material.sources, "warnings": list(s.material.warnings)}}
                   for s in setup.stock],
         "processes": setup.processes, "requirements": setup.requirements,
         "weighting": setup.weighting,
-        "catalogue": {**setup.catalogue, "kind": "one piece", "parts": cat.size,
-                      "outlines": len(cat.pieces), "circle_segments": catalogue.CIRCLE_SEGMENTS,
-                      "stitched_fraction": catalogue.STITCHED},
+        "catalogue": {**setup.catalogue, "parts": cat.size if cat else 0,
+                      "circle_segments": catalogue.CIRCLE_SEGMENTS,
+                      "stitched_fraction": catalogue.STITCHED,
+                      "strip_rules": {"min_angle_deg": strips.MIN_ANGLE,
+                                      "nominal_side_force": strips.NOMINAL,
+                                      "gamma_M2": strips.GAMMA_M2}},
         "model": {"assumptions": ASSUMPTIONS, "element_size_mm": raw["element_size_mm"],
                   "smallest_fraction": search.SMALLEST_FRACTION,
                   "stress_fraction": search.STRESS_FRACTION},
     }
-    proof: dict[str, Any] = {"cheaper_parts_rejected": outcome.rejected,
-                             "analysed_outlines": len(finder.done)}
-    cert["proof"] = proof
-    if outcome.best is None:
-        proof["status"] = "no part found"
-        proof["reason"] = ("No part in the catalogue meets the requirements." if outcome.complete
-                           else "The analysis limit was reached before a part was found.")
-        return Result(cert, setup)
-
-    i, k = outcome.best
-    option = cat.options[k]
-    allowed = search.strength(setup, option.stock.material)
-    checks = finder.values(i, k)
-    fine = _finer(setup, option.stock.material.id, cat.pieces[i], option)
-    cert["part"] = {**part(outcome.best), "depth_mm": option.layers * option.stock.thickness,
-                    "outer_mm": [list(p) for p in cat.pieces[i].exterior.coords[:-1]],
-                    "cut_outs_mm": [[list(p) for p in ring.coords[:-1]]
-                                    for ring in cat.pieces[i].interiors]}
-    cert["work_steps"] = catalogue.work_steps(setup, cat, i, k)
-    cert["checks"] = {
-        "allowed_stress_MPa": allowed, "required_buckling_factor":
-            setup.requirements["factor_of_safety"],
-        "max_deflection_mm": setup.requirements["max_deflection_mm"],
-        **checks, "stress_at_mm": list(finder.done[i, option.stock.material.id].stress_at),
-        "finer_mesh": fine}
-    gap = (outcome.value - outcome.lower_bound) / outcome.lower_bound
-    proof.update(
-        status="certified", cost_EUR=outcome.value, lower_bound_EUR=outcome.lower_bound, gap=gap,
-        gap_percent=100 * gap, target={
-            "gap_max": TARGET_GAP, "stretch_gap_max": STRETCH_GAP, "met": gap <= TARGET_GAP,
-            "stretch_met": gap <= STRETCH_GAP},
-        statement=(f"Under the stated rates, this part costs at most {100 * gap:.2f} % more than "
-                   f"the cheapest part in the catalogue ({cat.size} parts) that meets the stated "
-                   f"requirements on this mesh. Parts outside the catalogue are not covered."))
-    cert["alternatives"] = []
-    for label, value in (("least labour", time), ("least material", mass)):
-        other = finder.run(value, max(1, limit // 3))
-        if other.best is not None:
-            cert["alternatives"].append({
-                "label": label, **part(other.best), "checks": finder.values(*other.best),
-                "proven_best": other.complete})
-    return Result(cert, setup)
 
 
-def _finer(setup: FabricationSetup, material: str, piece: Any,
-           option: catalogue.Option) -> dict[str, Any]:
+def _finer(setup: FabricationSetup, found: _Found) -> dict[str, Any]:
     """The chosen part again with half the element size, to show how much the mesh matters."""
-    raw = {**setup.raw, "element_size_mm": setup.raw["element_size_mm"] / 2}
-    problem = topology_setup.parse(plate_setup(raw), {}, setup.problems[material].material)
-    analyser = search.Analyser(setup, problem)
-    a = analyser.membrane(piece)
+    if found.part["kind"] == "strips":
+        analyser = strips.analyser(setup, found.stock, 2)
+    else:
+        raw = {**setup.raw, "element_size_mm": setup.raw["element_size_mm"] / 2}
+        analyser = search.Analyser(setup, topology_setup.parse(plate_setup(raw), {},
+                                                               found.stock.material))
+    a = found.analyse(analyser)
     if a.problem:
         return {"holds": False, "problem": a.problem}
-    depth = option.layers * option.stock.thickness
-    out = {"stress_MPa": a.stress / depth, "deflection_mm": a.deflection / depth,
-           "buckling_factor": analyser.add_buckling(a) * option.layers
-           * option.stock.thickness ** 3}
+    out = {"stress_MPa": a.stress, "deflection_mm": a.deflection,
+           "buckling_factor": analyser.add_buckling(a)}
     r = setup.requirements
-    holds = (out["stress_MPa"] <= search.strength(setup, option.stock.material)
+    holds = (out["stress_MPa"] <= search.strength(setup, found.stock.material)
              and out["buckling_factor"] >= r["factor_of_safety"]
              and (r["max_deflection_mm"] is None or out["deflection_mm"] <= r["max_deflection_mm"]))
     return {"holds": bool(holds), **out}

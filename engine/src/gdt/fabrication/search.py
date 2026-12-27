@@ -31,14 +31,14 @@ STRESS_FRACTION = 0.5  # stress is read in elements with at least this much mate
 
 @dataclass
 class Analysis:
-    """Results at 1 mm thickness and limit load."""
+    """Results at limit load. For one-piece parts they hold for 1 mm thickness."""
 
     problem: str | None = None  # why the outline cannot carry the loads at all
     stress: float = np.inf  # MPa, including the fitting factor
     stress_at: tuple[float, float] = (0.0, 0.0)
     deflection: float = np.inf
     residual: float = 0.0
-    fraction: FloatArray = field(default_factory=lambda: np.zeros(0))
+    bending: FloatArray = field(default_factory=lambda: np.zeros(0))
     membrane: list[FloatArray] = field(default_factory=list)
     buckling: float | None = None
 
@@ -72,27 +72,39 @@ class Analyser:
              [0, 0, (1 - m.poissons_ratio) / 2]])
         self.stress_matrix = d @ stress._centroid_b(p.h)
 
-    def membrane(self, piece: Any) -> Analysis:
+    def fill(self, piece: Any) -> FloatArray:
+        """Share of each element that the piece covers."""
         p = self.p
         shapely.prepare(piece)
         fraction = shapely.covers(piece, self.cells).astype(np.float64)
         cut = np.flatnonzero((fraction == 0) & shapely.intersects(piece, self.cells))
         fraction[cut] = shapely.area(shapely.intersection(self.cells[cut], piece)) / p.h ** 2
-        fraction = np.where(fraction < SMALLEST_FRACTION, 0.0, np.minimum(fraction, 1.0))
+        out: FloatArray = np.where(fraction < SMALLEST_FRACTION, 0.0, np.minimum(fraction, 1.0))
+        return out
+
+    def membrane(self, piece: Any) -> Analysis:
+        """A sheet of 1 mm thickness with this outline."""
+        fraction = self.fill(piece)
+        return self.analyse(fraction, fraction, fraction)
+
+    def analyse(self, fraction: FloatArray, depth: FloatArray, bending: FloatArray) -> Analysis:
+        """``depth``: mean depth of material in each element, mm. ``bending``: as in
+        ``plate.Buckling.factor``. ``fraction`` decides where stress is read."""
+        p = self.p
         touched = np.zeros(p.n_dofs // 2, dtype=bool)
         touched[self.model.dofs[fraction > 0][:, 0::2].ravel() // 2] = True
         if not all(touched[nodes].all() for nodes in self.loaded):
             return Analysis("load beside the material")
         if not self._held(touched):
             return Analysis("not held by the supports")
-        sol = self._solve(fraction * p.material.youngs_modulus_MPa, touched)
+        sol = self._solve(depth * p.material.youngs_modulus_MPa, touched)
         if sol.max_relative_residual > fem.MAX_RELATIVE_RESIDUAL:
             return Analysis("no reliable solution")
-        out = Analysis(fraction=fraction, residual=sol.max_relative_residual, stress=0.0,
+        out = Analysis(bending=bending, residual=sol.max_relative_residual, stress=0.0,
                        deflection=0.0)
         factor = np.where(p.preserved, p.settings.fitting_factor, 1.0)
         for u, nodes in zip(sol.displacements, self.loaded):
-            out.membrane.append((self.stress_matrix @ u[self.model.dofs].T).T)
+            out.membrane.append((self.stress_matrix @ u[self.model.dofs].T).T * depth[:, None])
             vm = np.where(fraction >= STRESS_FRACTION,
                           stress.von_mises(p, self.model, u) * factor, 0.0)
             e = int(np.argmax(vm))
@@ -129,7 +141,7 @@ class Analyser:
 
     def add_buckling(self, a: Analysis) -> float:
         if a.buckling is None:
-            a.buckling = self.bending.factor(a.fraction, a.membrane)
+            a.buckling = self.bending.factor(a.bending, a.membrane)
             a.membrane = []
         return a.buckling
 

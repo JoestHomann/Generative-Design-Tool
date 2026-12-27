@@ -146,8 +146,8 @@ def test_deflection_limit_is_kept(light: dict[str, Any]) -> None:
 def test_weighting_moves_the_result() -> None:
     cert = optimize(bracket(stock=["s235-plate-3", "s235-plate-5"])).certificate
     best = {a["label"]: a for a in cert["alternatives"]}
-    assert best["least labour"]["minutes"] <= cert["part"]["minutes"]
-    assert best["least material"]["material_kg"] <= cert["part"]["material_kg"]
+    assert best["least labour, one piece"]["minutes"] <= cert["part"]["minutes"]
+    assert best["least material, one piece"]["material_kg"] <= cert["part"]["material_kg"]
 
 
 def test_checker_confirms(light: dict[str, Any], heavy: dict[str, Any]) -> None:
@@ -236,7 +236,8 @@ def test_no_part_found_makes_no_claim() -> None:
     ({"stock": [{"id": "a", "material": {"id": "s235jr"}, "form": "plate", "thickness_mm": 40,
                  "price_EUR_per_kg": 2}]}, "hold for 3 to 16 mm"),
     ({"stock": [{"id": "a", "material": {"id": "s235jr"}, "form": "plate", "thickness_mm": 5,
-                 "price_EUR_per_kg": 2, "sheet_mm": [150, 150]}]}, "no part fits"),
+                 "price_EUR_per_kg": 2, "sheet_mm": [150, 150]}],
+      "catalogue": {"kinds": ["one piece"]}}, "no part fits"),
 ])
 def test_invalid_setups_say_why(change: dict[str, Any], message: str) -> None:
     with pytest.raises(SetupError, match=message):

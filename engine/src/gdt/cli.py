@@ -62,10 +62,11 @@ def _fabricate(args: argparse.Namespace, raw: dict[str, Any]) -> int:
     proof = cert["proof"]
     if proof["status"] == "certified":
         part = cert["part"]
-        print(f"{part['layers']} x {part['stock']}: {part['minutes']:.1f} min, "
+        what = (f"{sum(s['layers'] for s in part['strips'])} welded strips of {part['stock']}"
+                if part["kind"] == "strips" else f"{part['layers']} x {part['stock']}")
+        print(f"{what}: {part['minutes']:.1f} min, "
               f"{part['material_kg']:.2f} kg, {part['cost_EUR']:.2f} EUR")
-        print(f"Certified within the catalogue of {cert['catalogue']['parts']} parts: gap "
-              f"{proof['gap_percent']:.2f} %")
+        print(f"Certified within the catalogue: gap {proof['gap_percent']:.2f} %")
         if not cert["checks"]["finer_mesh"]["holds"]:
             print("Warning: the part does not meet the requirements on a finer mesh.")
     else:

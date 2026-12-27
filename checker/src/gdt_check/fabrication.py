@@ -19,6 +19,7 @@ import scipy.sparse.linalg as spla
 import shapely
 from numpy.typing import NDArray
 
+from . import strips
 from .verify import MIN_MARGIN, REL_TOL, STRETCH_GAP, TARGET_GAP, Report, _close, _Invalid, _Mesh
 
 FArr = NDArray[np.float64]
@@ -27,8 +28,9 @@ VALUE_TOL = 1e-5  # agreement of stress, deflection and buckling factor
 DEFAULTS: dict[str, dict[str, Any]] = {
     "requirements": {"factor_of_safety": 1.5, "fitting_factor": 1.15, "max_deflection_mm": None},
     "weighting": {"labour_EUR_per_h": 60.0, "offcut_fraction": 0.15, "count_cut_outs": False},
-    "catalogue": {"stations": 2, "max_layers": 3},
+    "catalogue": {"stations": 2, "max_layers": 3, "kinds": ["one piece", "strips"]},
 }
+STRIP_DEFAULTS = {"columns": 5, "rows": 3, "widths_mm": None, "max_nodes": 200, "gap": 0.02}
 CIRCLE_SEGMENTS = 64
 STITCHED = 0.3
 SMALLEST_FRACTION = 0.02
@@ -60,48 +62,31 @@ def _check(cert: dict[str, Any], report: Report, library: dict[str, Any] | None)
         raise _Invalid("the setup is not a fabrication setup")
     if not (_check_inputs(cert, report) and _check_stock(cert, library, report)):
         return
-    parts = _Parts(cert)
-    report.add("catalogue", parts.count == cert["catalogue"]["parts"],
-               f"{parts.count} parts, certificate {cert['catalogue']['parts']}")
+    kinds = cert["catalogue"]["kinds"]
+    parts = _Parts(cert) if "one piece" in kinds else None
+    count = parts.count if parts else 0
+    report.add("catalogue", count == cert["catalogue"]["parts"],
+               f"{count} parts in one piece, certificate {cert['catalogue']['parts']}")
+    pieces = _Judge(cert, parts) if parts and count else None
+    welded = strips.Welded(cert) if "strips" in kinds else None
 
-    part, checks = cert["part"], cert["checks"]
-    i, k = parts.find(part)
-    ring = shapely.Polygon(part["outer_mm"], part["cut_outs_mm"])
-    same = float(shapely.area(shapely.symmetric_difference(ring, parts.pieces[i])))
-    report.add("part", same <= 1e-6 * parts.pieces[i].area,
-               f"{part['layers']} x {part['stock']}, outline and cut-outs as in the catalogue")
-    steps = parts.steps(i, k)
-    listed = {s["process"]: s for s in cert["work_steps"]}
-    report.add("work steps", listed.keys() == steps.keys() and all(
-        _close(listed[p]["minutes"], m) and _close(listed[p]["quantity"], q)
-        and listed[p]["pieces"] == n for p, (n, q, m) in steps.items()),
-        f"{len(steps)} steps, {sum(s[2] for s in steps.values()):.4g} min recomputed")
-    report.add("material and cost", _close(part["minutes"], parts.time[i, k])
-               and _close(part["material_kg"], parts.mass[i, k])
-               and _close(part["cost_EUR"], parts.cost[i, k])
-               and _close(proof["cost_EUR"], parts.cost[i, k]),
-               f"{parts.mass[i, k]:.6g} kg, {parts.cost[i, k]:.6g} EUR recomputed")
+    part, cost, bound = cert["part"], float(proof["cost_EUR"]), float(proof["lower_bound_EUR"])
+    report.add("part", _close(cost, float(part["cost_EUR"])), "cost as in the proof")
+    judge = welded if part["kind"] == "strips" else pieces
+    if judge is None:
+        raise _Invalid("the part is of a kind the catalogue does not hold")
+    judge.check_part(part, cert["work_steps"], cert["checks"], report)
 
-    judge = _Judge(cert, parts)
-    problem = judge.fails(i, k, (1 - REL_TOL))
-    report.add("part holds", problem is None, "strength, deflection and buckling met"
-               if problem is None else f"fails: {problem}")
-    if problem is None:
-        got = judge.values(i, k)
-        factor = float(checks["buckling_factor"])
-        report.add("stated values", abs(got[0] / checks["stress_MPa"] - 1) <= VALUE_TOL
-                   and abs(got[1] / checks["deflection_mm"] - 1) <= VALUE_TOL
-                   and judge.buckling_factor_is(i, k, factor),
-                   f"stress {got[0]:.6g} MPa, deflection {got[1]:.6g} mm, buckling factor "
-                   f"{factor:.6g}")
-
-    cost, bound = float(proof["cost_EUR"]), float(proof["lower_bound_EUR"])
-    cheaper = np.argwhere(parts.allowed & (parts.cost < bound * (1 - MIN_MARGIN)))
-    holding = next(((int(a), int(b)) for a, b in cheaper
-                    if judge.fails(int(a), int(b), 1 + REL_TOL) is None), None)
-    report.add("cheaper parts", holding is None,
-               f"all {len(cheaper)} parts below {bound:.6g} EUR fail" if holding is None else
-               f"a part for {parts.cost[holding]:.6g} EUR meets every requirement")
+    if pieces is not None and parts is not None:
+        cheaper = np.argwhere(parts.allowed & (parts.cost < bound * (1 - MIN_MARGIN)))
+        holding = next(((int(i), int(k)) for i, k in cheaper
+                        if pieces.fails(int(i), int(k), 1 + REL_TOL) is None), None)
+        report.add("cheaper parts", holding is None,
+                   f"all {len(cheaper)} parts in one piece below {bound:.6g} EUR fail"
+                   if holding is None else
+                   f"a part for {parts.cost[holding]:.6g} EUR meets every requirement")
+    if welded is not None:
+        welded.check_bounds(proof.get("strips", []), bound, report)
     gap = (cost - bound) / bound
     t = proof["target"]
     report.add("gap", 0 < bound <= cost and abs(gap - proof["gap"]) <= 1e-9
@@ -109,14 +94,19 @@ def _check(cert: dict[str, Any], report: Report, library: dict[str, Any] | None)
                and t["met"] == (gap <= TARGET_GAP) and t["stretch_met"] == (gap <= STRETCH_GAP),
                f"recomputed {100 * gap:.4f} %, certificate {proof['gap_percent']:.4f} %")
     for other in cert.get("alternatives", []):
-        a, b = parts.find(other)
-        why = judge.fails(a, b, 1 - REL_TOL)
-        report.add(f"alternative: {other['label']}", why is None
-                   and _close(other["minutes"], parts.time[a, b])
-                   and _close(other["material_kg"], parts.mass[a, b])
-                   and _close(other["cost_EUR"], parts.cost[a, b]),
-                   "holds, material and work recomputed; not checked that it is the best"
-                   if why is None else f"fails: {why}")
+        judge = welded if other["kind"] == "strips" else pieces
+        if judge is None:
+            raise _Invalid("an alternative is of a kind the catalogue does not hold")
+        judge.check_alternative(other, report)
+
+
+def check_steps(report: Report, listed: list[dict[str, Any]],
+                steps: dict[str, tuple[int, float, float]]) -> None:
+    have = {s["process"]: s for s in listed}
+    report.add("work steps", have.keys() == steps.keys() and len(have) == len(listed) and all(
+        _close(have[p]["minutes"], m) and _close(have[p]["quantity"], q)
+        and have[p]["pieces"] == n for p, (n, q, m) in steps.items()),
+        f"{len(steps)} steps, {sum(s[2] for s in steps.values()):.4g} min recomputed")
 
 
 def _check_inputs(cert: dict[str, Any], report: Report) -> bool:
@@ -126,6 +116,7 @@ def _check_inputs(cert: dict[str, Any], report: Report) -> bool:
     for section, defaults in DEFAULTS.items():
         expected = {**defaults, **raw.get(section, {})}
         bad += [f"{section}.{k}" for k, v in expected.items() if cert[section].get(k) != v
+                and k != "strips"
                 and not (v is None and k in ("outline_step_mm", "min_web_mm"))]
     cat = cert["catalogue"]
     if raw.get("catalogue", {}).get("outline_step_mm") is None and not _close(
@@ -134,6 +125,12 @@ def _check_inputs(cert: dict[str, Any], report: Report) -> bool:
     if raw.get("catalogue", {}).get("min_web_mm") is None and not _close(
             cat["min_web_mm"], 2 * max(s["thickness_mm"] for s in cert["stock"])):
         bad.append("catalogue.min_web_mm")
+    h = raw["element_size_mm"]
+    for k, v in {**STRIP_DEFAULTS, **raw.get("catalogue", {}).get("strips", {})}.items():
+        if cat["strips"].get(k) != ([n * h for n in (2, 3, 4, 6)] if v is None else v):
+            bad.append(f"catalogue.strips.{k}")
+    if cat["strip_rules"] != strips.RULES:
+        bad.append("rules for strips")
     if (cat["circle_segments"], cat["stitched_fraction"]) != (CIRCLE_SEGMENTS, STITCHED):
         bad.append("catalogue conventions")
     model = cert["model"]
@@ -178,7 +175,8 @@ def _check_stock(cert: dict[str, Any], library: dict[str, Any] | None, report: R
                 bad.append(used["id"])
         m = used["material"]
         have = (m["youngs_modulus_MPa"], m["poissons_ratio"], m["density_kg_m3"],
-                m["allowables"]["yield_MPa"], m["allowables"]["ultimate_MPa"])
+                m["allowables"]["yield_MPa"], m["allowables"]["ultimate_MPa"],
+                m["weld_beta"] or 0.0)
         want = _expected_material(spec, library)
         if want is not None and not all(_close(float(a), float(b)) for a, b in zip(have, want)):
             bad.append(m["id"])
@@ -194,7 +192,7 @@ def _expected_material(spec: dict[str, Any],
     if "custom" in spec:
         c = spec["custom"]
         return (1000 * c["youngs_modulus_GPa"], c["poissons_ratio"], c["density_kg_m3"],
-                c["yield_MPa"], c["ultimate_MPa"])
+                c["yield_MPa"], c["ultimate_MPa"], 0.0)
     if library is None:
         return None
     m = next((m for m in library["materials"] if m["id"] == spec["id"]), None)
@@ -202,20 +200,22 @@ def _expected_material(spec: dict[str, Any],
         raise _Invalid(f"{spec['id']!r} is not in the material library")
     elastic = (1000 * m["youngs_modulus"]["value"], m["poissons_ratio"]["value"],
                m["density"]["value"])
+    weld = m["fillet_weld"]["beta_w"] if m.get("fillet_weld") else 0.0
     if m.get("strength_minimum"):
         s = m["strength_minimum"]
-        return (*elastic, s["ReH_MPa"], s["Rm_MPa"])
+        return (*elastic, s["ReH_MPa"], s["Rm_MPa"], weld)
     if m.get("design_allowables"):
         fits = [a for a in m["design_allowables"]
                 if all(str(a.get(k)) == str(v) for k, v in spec["allowable"].items())
                 ] if spec.get("allowable") else [
                     m["design_allowables"][m.get("default_allowable", 0)]]
-        return (*elastic, fits[0]["Fty_min_MPa"], fits[0]["Ftu_min_MPa"])
+        return (*elastic, fits[0]["Fty_min_MPa"], fits[0]["Ftu_min_MPa"], weld)
     typical = m["strength_typical"]
-    return (*elastic, min(t["Rp02_MPa"] for t in typical), min(t["Rm_MPa"] for t in typical))
+    return (*elastic, min(t["Rp02_MPa"] for t in typical), min(t["Rm_MPa"] for t in typical),
+            weld)
 
 
-def _regions(regions: list[dict[str, Any]]) -> Any:
+def regions(regions: list[dict[str, Any]]) -> Any:
     out = []
     for r in regions:
         if r["shape"] == "rect":
@@ -241,8 +241,8 @@ class _Parts:
         n = round(h / step)
         pairs = [(a * step, b * step) for a in range(n + 1) for b in range(a + 1, n + 1)]
         xs = [w * s / (stations - 1) for s in range(stations)]
-        hole = _regions(raw.get("keep_out_regions", []))
-        solid = [shapely.difference(_regions([r]), hole) for r in raw.get("preserved_regions", [])]
+        hole = regions(raw.get("keep_out_regions", []))
+        solid = [shapely.difference(regions([r]), hole) for r in raw.get("preserved_regions", [])]
         loads = [self._where(ld, w, h) for lc in raw["load_cases"] for ld in lc["loads"]]
         self.pieces: list[Any] = []
         heights = []
@@ -259,9 +259,10 @@ class _Parts:
                 continue
             self.pieces.append(piece)
             heights.append([c[0] for c in combo] + [c[1] for c in combo])
+        self.heights: FArr = np.array(heights).reshape(len(heights), 2 * stations)
         if not heights:
-            raise _Invalid("the setup allows no part")
-        self.heights: FArr = np.array(heights)
+            self.count = 0
+            return
         self.processes = cert["processes"]
         self.stock = {s["id"]: s for s in cert["stock"]}
         layered = "tack" in self.processes and "weld" in self.processes
@@ -383,10 +384,10 @@ def _plate_matrices(e: float, nu: float, h: float) -> tuple[FArr, FArr]:
     return k, g
 
 
-class _Judge:
-    """Decides whether a part meets the requirements."""
+class Plate:
+    """Analysis of a flat part whose depth may differ from element to element."""
 
-    def __init__(self, cert: dict[str, Any], parts: _Parts):
+    def __init__(self, cert: dict[str, Any], load_cases: list[dict[str, Any]]):
         raw = cert["setup"]
         env, h = raw["envelope"], float(raw["element_size_mm"])
         self.mesh = _Mesh({
@@ -394,52 +395,43 @@ class _Judge:
             "mesh": {"nx": round(env["width_mm"] / h), "ny": round(env["height_mm"] / h)},
             "preserved_regions": raw.get("preserved_regions", []),
             "keep_out_regions": raw.get("keep_out_regions", []), "supports": raw["supports"],
-            "load_cases": [{"weight": 1.0, **lc} for lc in raw["load_cases"]]})
-        self.parts, self.need = parts, cert["requirements"]
-        self.web = float(cert["catalogue"]["min_web_mm"])
+            "load_cases": [{"weight": 1.0, **lc} for lc in load_cases]})
+        self.need = cert["requirements"]
         n = self.mesh.nx + 1
         node = np.arange(self.mesh.n_nodes)
         self.xy = np.stack([(node % n) * h, (node // n) * h], axis=1)
         self.sideways = np.zeros((self.mesh.n_nodes, 3), dtype=bool)
-        for s in raw.get("lateral_supports") if "lateral_supports" in raw else raw["supports"]:
+        for s in raw["lateral_supports"] if "lateral_supports" in raw else raw["supports"]:
             low = np.array([s["x_mm"], s["y_mm"]])
             high = low + [s["width_mm"], s["height_mm"]]
             on = np.all((self.xy >= low - 1e-6 * h) & (self.xy <= high + 1e-6 * h), axis=1)
             self.sideways[on, 0] = True
             if s.get("hold") == "clamped" or s.get("fix") == "xy":
                 self.sideways[on] = True
-        corner = self.mesh.corners()
-        self.cells = np.array([shapely.box(*self.xy[c[0]], *self.xy[c[2]]) for c in corner],
-                              dtype=object)
-        self.corner = corner
+        self.corner = self.mesh.corners()
+        self.cells = np.array([shapely.box(*self.xy[c[0]], *self.xy[c[2]])
+                               for c in self.corner], dtype=object)
         self.matrices: dict[str, tuple[FArr, FArr, FArr, FArr]] = {}
-        self.results: dict[tuple[int, str], Any] = {}
 
-    def _analyse(self, i: int, stock: str) -> Any:
-        """(fraction, membrane stresses, largest stress, deflection) at thickness 1, or the
-        reason why the loads cannot be carried."""
-        m = self.parts.stock[stock]["material"]
-        key = (i, m["id"])
-        if key in self.results:
-            return self.results[key]
-        self.results[key] = self._solve(i, m)
-        return self.results[key]
+    def fill(self, piece: Any) -> FArr:
+        share = shapely.area(shapely.intersection(piece, self.cells)) / self.mesh.h ** 2
+        out: FArr = np.minimum(np.where(share < SMALLEST_FRACTION, 0, share), 1)
+        return out
 
-    def _solve(self, i: int, m: dict[str, Any]) -> Any:
-        mesh, piece = self.mesh, self.parts.pieces[i]
-        core = piece.buffer(-self.web / 2 * (1 - 1e-6))
-        if core.is_empty or core.geom_type != "Polygon":
-            return "too narrow"
+    def _elements(self, m: dict[str, Any]) -> tuple[FArr, FArr, FArr, FArr]:
         if m["id"] not in self.matrices:
             e, nu = float(m["youngs_modulus_MPa"]), float(m["poissons_ratio"])
-            self.matrices[m["id"]] = (*_membrane_matrices(e, nu, mesh.h),
-                                      *_plate_matrices(e, nu, mesh.h))
-        ke, centre, _, _ = self.matrices[m["id"]]
-        fraction = shapely.area(shapely.intersection(piece, self.cells)) / mesh.h ** 2
-        fraction = np.minimum(np.where(fraction < SMALLEST_FRACTION, 0, fraction), 1)
+            self.matrices[m["id"]] = (*_membrane_matrices(e, nu, self.mesh.h),
+                                      *_plate_matrices(e, nu, self.mesh.h))
+        return self.matrices[m["id"]]
+
+    def solve(self, fraction: FArr, depth: FArr, m: dict[str, Any]) -> Any:
+        """(membrane forces, largest stress, deflection) at limit load, or the reason why the
+        loads cannot be carried."""
+        mesh = self.mesh
+        ke, centre, _, _ = self._elements(m)
         used = np.flatnonzero(fraction)
         dofs = np.stack([2 * self.corner, 2 * self.corner + 1], axis=2).reshape(-1, 8)
-        k, free = _assemble(dofs[used], fraction[used, None, None] * ke, mesh.fixed)
         present = np.zeros(2 * mesh.n_nodes, dtype=bool)
         present[dofs[used]] = True
         if any(np.any(f[~present]) for f in mesh.forces):
@@ -449,9 +441,10 @@ class _Judge:
         motion = np.stack([held % 2 == 0, held % 2 == 1, np.where(held % 2 == 0, -y, x)], axis=1)
         if np.linalg.matrix_rank(motion.astype(float)) < 3:
             return "not held by the supports"
+        k, free = _assemble(dofs[used], depth[used, None, None] * ke, mesh.fixed)
         solve = spla.splu(k).solve
         worst = deflection = 0.0
-        stresses = []
+        forces = []
         factor = np.where(mesh.preserved, self.need["fitting_factor"], 1.0)
         for f in mesh.forces:
             u = np.zeros(2 * mesh.n_nodes)
@@ -459,50 +452,31 @@ class _Judge:
             if np.linalg.norm(k @ u[free] - f[free]) > MAX_RESIDUAL * np.linalg.norm(f[free]):
                 return "no reliable solution"
             s = u[dofs] @ centre.T
-            stresses.append(s)
+            forces.append(s * depth[:, None])
             sx, sy, txy = s.T
             mises = np.sqrt(sx ** 2 + sy ** 2 - sx * sy + 3 * txy ** 2) * factor
             worst = max(worst, float(mises[fraction >= STRESS_FRACTION].max()))
             at = np.flatnonzero(f.reshape(-1, 2).any(axis=1))
             deflection = max(deflection, float(np.linalg.norm(u.reshape(-1, 2)[at], axis=1).max()))
-        return fraction, stresses, worst, deflection
+        return forces, worst, deflection
 
-    def values(self, i: int, k: int) -> tuple[float, float]:
-        stock, layers = self.parts.options[k]
-        depth = layers * self.parts.stock[stock]["thickness_mm"]
-        _, _, stress, deflection = self._analyse(i, stock)
-        return stress / depth, deflection / depth
-
-    def fails(self, i: int, k: int, strictness: float) -> str | None:
-        """Why the part fails, or None. A strictness below 1 forgives and above 1 tightens the
-        limits by that factor, so rounding cannot turn a pass in one program into a failure in
-        the other."""
-        stock, layers = self.parts.options[k]
-        result = self._analyse(i, stock)
-        if isinstance(result, str):
-            return result
-        stress, deflection = self.values(i, k)
-        a = self.parts.stock[stock]["material"]["allowables"]
-        safety = self.need["factor_of_safety"]
-        if stress * strictness > min(a["yield_MPa"], a["ultimate_MPa"] / safety):
+    def exceeds(self, stress: float, deflection: float, m: dict[str, Any],
+                strictness: float) -> str | None:
+        a = m["allowables"]
+        if stress * strictness > min(a["yield_MPa"],
+                                     a["ultimate_MPa"] / self.need["factor_of_safety"]):
             return "stress"
         limit = self.need["max_deflection_mm"]
         if limit is not None and deflection * strictness > limit:
             return "deflection"
-        return "buckling" if self._buckles(i, k, safety * strictness) else None
+        return None
 
-    def buckling_factor_is(self, i: int, k: int, factor: float) -> bool:
-        if not math.isfinite(factor):
-            return not self._buckles(i, k, 1e6)
-        return (not self._buckles(i, k, factor * (1 - VALUE_TOL))
-                and self._buckles(i, k, factor * (1 + VALUE_TOL)))
-
-    def _buckles(self, i: int, k: int, factor: float) -> bool:
-        """Does the plate buckle sideways at or below ``factor`` times the limit loads?"""
-        stock, layers = self.parts.options[k]
-        fraction, stresses, _, _ = self._analyse(i, stock)
-        _, _, bend, geometric = self.matrices[self.parts.stock[stock]["material"]["id"]]
-        used = np.flatnonzero(fraction)
+    def buckles(self, bending: FArr, forces: list[FArr], m: dict[str, Any],
+                factor: float) -> bool:
+        """Does the plate buckle sideways at or below ``factor`` times the given forces?
+        ``bending`` is relative to a full plate of thickness 1."""
+        _, _, bend, geometric = self._elements(m)
+        used = np.flatnonzero(bending)
         dofs = (3 * self.corner[used][:, :, None] + np.arange(3)).reshape(-1, 12)
         present = np.zeros(self.sideways.size, dtype=bool)
         present[dofs] = True
@@ -513,14 +487,104 @@ class _Judge:
                            np.where(kind == 0, y, kind == 2)], axis=1).astype(float)
         if held.size == 0 or np.linalg.matrix_rank(motion) < 3:
             return True
-        load = factor / (layers * self.parts.stock[stock]["thickness_mm"] ** 3)
-        for s in stresses:
-            element = fraction[used, None, None] * (
-                bend + load * np.tensordot(s[used], geometric, axes=1))
+        for n in forces:
+            element = (bending[used, None, None] * bend
+                       + factor * np.tensordot(n[used], geometric, axes=1))
             matrix, _ = _assemble(dofs, element, self.sideways.ravel())
             if _negative_pivot(matrix):
                 return True
         return False
+
+    def buckling_factor_is(self, bending: FArr, forces: list[FArr], m: dict[str, Any],
+                           factor: float) -> bool:
+        if not math.isfinite(factor):
+            return not self.buckles(bending, forces, m, 1e6)
+        return (not self.buckles(bending, forces, m, factor * (1 - VALUE_TOL))
+                and self.buckles(bending, forces, m, factor * (1 + VALUE_TOL)))
+
+
+def check_values(report: Report, stated: dict[str, Any], stress: float, deflection: float,
+                 factor_ok: bool) -> None:
+    report.add("stated values", abs(stress / stated["stress_MPa"] - 1) <= VALUE_TOL
+               and abs(deflection / stated["deflection_mm"] - 1) <= VALUE_TOL and factor_ok,
+               f"stress {stress:.6g} MPa, deflection {deflection:.6g} mm, buckling factor "
+               f"{float(stated['buckling_factor']):.6g}")
+
+
+class _Judge:
+    """Decides whether a one-piece part meets the requirements. A strictness below 1 forgives
+    and above 1 tightens the limits by that factor, so rounding cannot turn a pass in one
+    program into a failure in the other."""
+
+    def __init__(self, cert: dict[str, Any], parts: _Parts):
+        self.plate = Plate(cert, cert["setup"]["load_cases"])
+        self.parts, self.web = parts, float(cert["catalogue"]["min_web_mm"])
+        self.safety = float(cert["requirements"]["factor_of_safety"])
+        self.results: dict[tuple[int, str], Any] = {}
+
+    def _analyse(self, i: int, m: dict[str, Any]) -> Any:
+        """(fraction, membrane forces, stress, deflection) for thickness 1, or a reason."""
+        key = (i, m["id"])
+        if key not in self.results:
+            piece = self.parts.pieces[i]
+            core = piece.buffer(-self.web / 2 * (1 - 1e-6))
+            if core.is_empty or core.geom_type != "Polygon":
+                self.results[key] = "too narrow"
+            else:
+                fraction = self.plate.fill(piece)
+                result = self.plate.solve(fraction, fraction, m)
+                self.results[key] = result if isinstance(result, str) else (fraction, *result)
+        return self.results[key]
+
+    def _sizes(self, k: int) -> tuple[dict[str, Any], float, float]:
+        name, layers = self.parts.options[k]
+        stock = self.parts.stock[name]
+        t = float(stock["thickness_mm"])
+        return stock["material"], layers * t, layers * t ** 3
+
+    def fails(self, i: int, k: int, strictness: float) -> str | None:
+        m, depth, bending = self._sizes(k)
+        result = self._analyse(i, m)
+        if isinstance(result, str):
+            return result
+        fraction, forces, stress, deflection = result
+        reason = self.plate.exceeds(stress / depth, deflection / depth, m, strictness)
+        if reason is None and self.plate.buckles(fraction * bending, forces, m,
+                                                 self.safety * strictness):
+            reason = "buckling"
+        return reason
+
+    def _costs_match(self, part: dict[str, Any], i: int, k: int) -> bool:
+        p = self.parts
+        return (_close(part["minutes"], p.time[i, k]) and _close(part["cost_EUR"], p.cost[i, k])
+                and _close(part["material_kg"], p.mass[i, k]))
+
+    def check_part(self, part: dict[str, Any], steps: list[dict[str, Any]],
+                   stated: dict[str, Any], report: Report) -> None:
+        i, k = self.parts.find(part)
+        piece = self.parts.pieces[i]
+        ring = shapely.Polygon(part["outer_mm"], part["cut_outs_mm"])
+        same = float(shapely.area(shapely.symmetric_difference(ring, piece)))
+        m, depth, bending = self._sizes(k)
+        report.add("outline", same <= 1e-6 * piece.area and _close(part["depth_mm"], depth),
+                   f"{part['layers']} x {part['stock']}, outline and cut-outs as in the catalogue")
+        check_steps(report, steps, self.parts.steps(i, k))
+        report.add("material and cost", self._costs_match(part, i, k),
+                   f"{self.parts.mass[i, k]:.6g} kg, {self.parts.cost[i, k]:.6g} EUR recomputed")
+        problem = self.fails(i, k, 1 - REL_TOL)
+        if report.add("part holds", problem is None, "strength, deflection and buckling met"
+                      if problem is None else f"fails: {problem}"):
+            fraction, forces, stress, deflection = self._analyse(i, m)
+            check_values(report, stated, stress / depth, deflection / depth,
+                         self.plate.buckling_factor_is(fraction * bending, forces, m,
+                                                       float(stated["buckling_factor"])))
+
+    def check_alternative(self, part: dict[str, Any], report: Report) -> None:
+        i, k = self.parts.find(part)
+        why = self.fails(i, k, 1 - REL_TOL)
+        report.add(f"alternative: {part['label']}", why is None and self._costs_match(part, i, k),
+                   "holds, material and work recomputed; not checked that it is the best"
+                   if why is None else f"fails: {why}")
 
 
 def _assemble(dofs: NDArray[np.int64], element: FArr,
