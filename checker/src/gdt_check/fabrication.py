@@ -27,7 +27,7 @@ FArr = NDArray[np.float64]
 VALUE_TOL = 1e-5  # agreement of stress, deflection and buckling factor
 DEFAULTS: dict[str, dict[str, Any]] = {
     "requirements": {"factor_of_safety": 1.5, "fitting_factor": 1.15, "max_deflection_mm": None},
-    "weighting": {"labour_EUR_per_h": 60.0, "offcut_fraction": 0.15, "count_cut_outs": False},
+    "weighting": {"labour_EUR_per_h": 65.0, "offcut_fraction": 0.15, "count_cut_outs": False},
     "catalogue": {"stations": 2, "max_layers": 3, "kinds": ["one piece", "strips"]},
 }
 STRIP_DEFAULTS = {"columns": 5, "rows": 3, "widths_mm": None, "max_nodes": 200, "gap": 0.02}

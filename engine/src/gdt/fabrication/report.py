@@ -35,9 +35,9 @@ def markdown(cert: dict[str, Any]) -> str:
         "| --- | --- | --- | --- | --- |"]
     lines += [f"| {s['name']} | {s['pieces']} | {s['quantity']:.2f} {s['unit']} | "
               f"{s['minutes']:.1f} | {s['origin']} |" for s in cert["work_steps"]]
-    if any(s["origin"] == "assumption" for s in cert["work_steps"]):
-        lines += ["", "Rates marked \"assumption\" are placeholders. The labour is only as "
-                  "reliable as they are."]
+    if any(s["origin"] != "user" for s in cert["work_steps"]):
+        lines += ["", "Typical values describe a small workshop with hand-guided tools, not yours. "
+                  "Drawing and setup time per job are not included."]
     lines += ["", "## Cutting list", "", *_cutting_list(part, stock["name"])]
     fine, limit = checks["finer_mesh"], checks["max_deflection_mm"]
     lines += ["", "## Strength and buckling", "",

@@ -68,7 +68,7 @@ gdt examples/plate_bracket.json --out runs/plate
 gdt-check runs/plate/certificate.json --materials data/materials.json
 ```
 
-The app shows the same under **Cheapest part from my plate**. The report lists the pieces to cut, the work steps with minutes, the material, and the checks for strength and sideways buckling. **The default rates for cutting, deburring and tacking are placeholders.** Set your own under `processes`.
+The app shows the same under **Cheapest part from my plate**. The report lists the pieces to cut, the work steps with minutes, the material, and the checks for strength and sideways buckling. The default times, hourly rate and plate prices are typical values for Germany, net of VAT; sources are in the specification. They leave out drawing and setup time per job. Set your own under `processes` and `weighting`.
 
 The gap means something different here: it compares the part with a stated catalogue of parts, not with every shape. The catalogue holds two kinds of parts, and the cheapest wins: parts cut in one piece, in one or more identical layers, and frames welded from straight strips. `examples/welded_frame.json` needs a frame, because its sheets are too small for one piece; its report adds a cutting list with numbered strips. Details: [`docs/specs/fabrication-mode.md`](docs/specs/fabrication-mode.md).
 
@@ -81,7 +81,7 @@ The gap means something different here: it compares the part with a stated catal
 | `element_size_mm` | Mesh for the strength and buckling checks |
 | `stock` | Names such as `"s235-plate-5"` (S235 and S355 in 3, 5, 8, 10 mm), or `{"id", "material", "form": "plate", "thickness_mm", "price_EUR_per_kg", "max_layers"?, "sheet_mm"?}` |
 | `processes` | Optional, per `cut`, `deburr`, `tack`, `weld`: `available`, `per_job_min`, `per_piece_min`, `per_unit_min` |
-| `weighting` | Optional: `labour_EUR_per_h` (60), `offcut_fraction` (0.15), `count_cut_outs` (false; true if cut-outs are scrap) |
+| `weighting` | Optional: `labour_EUR_per_h` (65), `offcut_fraction` (0.15), `count_cut_outs` (false; true if cut-outs are scrap) |
 | `requirements` | Optional: `factor_of_safety` (1.5), `fitting_factor` (1.15), `max_deflection_mm` |
 | `catalogue` | Optional: `outline_step_mm` (a tenth of the height), `stations` (2 for straight edges, 3 for one bend per edge), `max_layers` (3), `min_web_mm` (twice the plate thickness), `max_analyses` (3000), `kinds` (`["one piece", "strips"]`), `strips` |
 | `catalogue.strips` | Optional: `columns` (5) and `rows` (3) of the grid of joints, `widths_mm` (2, 3, 4 and 6 elements), `gap` (0.02) and `max_nodes` (200), where the search stops |

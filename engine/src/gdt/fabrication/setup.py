@@ -31,7 +31,7 @@ _STRIPS: dict[str, Any] = {"columns": 5, "rows": 3, "widths_mm": None, "max_node
 _RATES = ("per_job_min", "per_piece_min", "per_unit_min")
 _DEFAULTS: dict[str, dict[str, Any]] = {
     "requirements": {"factor_of_safety": 1.5, "fitting_factor": 1.15, "max_deflection_mm": None},
-    "weighting": {"labour_EUR_per_h": 60.0, "offcut_fraction": 0.15, "count_cut_outs": False},
+    "weighting": {"labour_EUR_per_h": 65.0, "offcut_fraction": 0.15, "count_cut_outs": False},
     "catalogue": {"outline_step_mm": None, "stations": 2, "max_layers": 3, "min_web_mm": None,
                   "max_analyses": 3000, "kinds": ["one piece", "strips"], "strips": {}},
 }

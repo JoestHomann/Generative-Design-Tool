@@ -106,7 +106,8 @@ def test_work_steps_by_hand(small: dict[str, Any]) -> None:
     joints = {tuple(s[e]) for s in part["strips"] for e in ("from_mm", "to_mm")}
     assert steps["tack"]["quantity"] == pytest.approx(
         len(joints) + sum(1 + s["layers"] for s in part["strips"]))
-    assert part["cost_EUR"] == pytest.approx(part["minutes"] + 2 * part["material_kg"])
+    assert part["cost_EUR"] == pytest.approx(part["minutes"] * 65 / 60
+                                               + 2 * part["material_kg"])
 
 
 def test_strip_strength_by_hand() -> None:

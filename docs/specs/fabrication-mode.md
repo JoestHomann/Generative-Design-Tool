@@ -61,15 +61,22 @@ Every work step takes
 
 The user switches off processes they do not have and can overwrite every rate. A part that needs a missing process is not in the catalogue.
 
-| Step | Quantity | Rate used in the experiments | Origin |
+| Step | Quantity | Default rate | Origin |
 | --- | --- | --- | --- |
-| Cut | m of cut edge, inner and outer | 0.5 min per piece, 0.5 min/m | Assumption |
-| Deburr | m of cut edge | 0.3 min per piece, 1.0 min/m | Assumption |
-| Position and tack | Strip ends, used joints | 1.0 min each | Assumption |
+| Cut | m of cut edge, inner and outer | 3.0 min per piece, 1.4 min/m | Speed: GYS table. Per piece: derived, see below |
+| Deburr | m of cut edge | 1.0 min per piece, 0.4 min/m | Derived from Farkas and Jármai, see below |
+| Position and tack | Strip ends, used joints | 1.0 min each | Checked against Farkas and Jármai, see below |
 | Weld, 3 mm fillet | m of weld | 0.3258 · a² min/m plus 30 %, a in mm: 3.8 min/m | Jármai, Farkas and Markó (2001) |
 | Drill, bolt, straighten, coat | Holes, bolts, pieces, m² | Not modelled yet | To be added |
 
-Rates marked as assumptions are placeholders. They show the method works; they do not describe any particular workshop. The result says which rates are still defaults. Entering measured times for a few real parts is the most useful calibration.
+The defaults are typical values for a small steel workshop in Germany with hand-guided tools. They come from published figures, researched on 2026-12-27. Only the welding formula and the cutting speed are quoted directly; the others are derived:
+
+- **Cutting, 1.4 min/m.** Oxy-fuel cuts 3 to 10 mm steel at 0.80 to 0.70 m/min, which is 1.25 to 1.43 min/m. Hand-guided plasma is faster, about 0.3 min/m at 5 mm by the same table. Laser cutting by a service provider follows other costs altogether.
+- **Cutting and deburring, per m.** Farkas and Jármai give 1.14 · t^0.25 min/m for cutting and edge grinding together: 1.5 min/m at 3 mm, 1.7 at 5 mm, 2.0 at 10 mm. The defaults add up to 1.8 min/m, which leaves 0.4 min/m for deburring.
+- **Per piece, 3 + 1 min.** For marking, fetching, clamping and putting down. A US benchmark for steel fabrication gives 6 min for flame cutting and deburring one piece, handling included. A strip with 1 m of edge takes 5.8 min here. How the 4 min split between the two steps is a guess; no German figure was found.
+- **Tacking, 1 min per strip end.** Farkas and Jármai give Θ · √(pieces × kg) min for assembly and tacking. For the frame below that is 15 min at difficulty Θ = 2 and 22 min at Θ = 3; the default gives 17 min.
+
+Drawing, setup and transport per job are not included; `per_job_min` takes them. The report and the app mark every step that still uses a default. Measured times for a few real parts remain the most useful calibration.
 
 ### Requirements on the part
 
@@ -82,7 +89,7 @@ Rates marked as assumptions are placeholders. They show the method works; they d
 
 The objective is one cost: labour at an hourly rate plus material at a price per kg. The two extremes, least material and least labour, are the same calculation with one term switched off. The result shows the trade-off between them as a small set of parts, so the user can choose without knowing exact rates.
 
-**Assumption A2:** defaults of 60 EUR/h and 2 EUR/kg, both editable. Material counts as the area of the pieces plus 15 % offcut. For a one-piece part, an inner cut-out therefore saves material on paper. If the cut-out is scrap in practice, a setting counts the full outline.
+**Defaults (A2):** 65 EUR/h, 2.30 EUR/kg for S235 and 2.45 EUR/kg for S355, net of VAT, all editable. The hourly rate is what small metal workshops in Germany charge: price portals name 45 to 88 EUR/h for skilled workers, and more for certified welding. No official statistic was found. The plate price is for one or two sheets (50 to 100 kg) from an online steel trader. Wholesale is cheaper, 1.51 EUR/kg from 80 kg and 1.07 above 500 kg; small cut-to-size pieces cost 4 EUR/kg or more. Wholesale lists S355J2 0.13 EUR/kg above S235. Material counts as the area of the pieces plus 15 % offcut. For a one-piece part, an inner cut-out therefore saves material on paper. If the cut-out is scrap in practice, a setting counts the full outline.
 
 ## How the search works
 
@@ -122,7 +129,7 @@ HiGHS does not export its tree, so the engine has its own branch-and-bound aroun
 
 ## Experiment
 
-Bracket 400 × 200 mm from 5 mm S235 plate, 25 mm radius keep-out in the middle, held on the left, 10 kN down or 6 kN outward on the right. Factor 1.5 on yield, which is stricter than the tool's rule. All rates as above. Scripts: `research/sheet_parts.py`, `research/strip_parts.py`.
+Bracket 400 × 200 mm from 5 mm S235 plate, 25 mm radius keep-out in the middle, held on the left, 10 kN down or 6 kN outward on the right. Factor 1.5 on yield, which is stricter than the tool's rule. These experiments used earlier placeholder rates: 60 EUR/h, 2 EUR/kg, cutting 0.5 min per piece and 0.5 min/m, deburring 0.3 min per piece and 1.0 min/m. Scripts: `research/sheet_parts.py`, `research/strip_parts.py`.
 
 | Part | Labour | Material | Proven |
 | --- | --- | --- | --- |
@@ -147,20 +154,20 @@ What this shows:
 | | |
 | --- | --- |
 | Part | One 5 mm plate, 200 mm high on the left and 160 mm on the right |
-| Labour and material | 2.8 min, 3.2 kg |
+| Labour and material | 6.4 min, 3.2 kg, 14.17 EUR |
 | Buckling factor | 1.53, needed 1.5 |
-| Cheaper parts tested | 1,374, of which 127 fail only by buckling |
+| Cheaper parts tested | 1,358, of which 127 fail only by buckling |
 | Time | 41 s to search, 24 s to check independently (one core) |
 
-Buckling sets the size of this part: stress reaches only 127 of 235 MPa. The best welded part found for the same task takes 46 min and 4.3 kg, 54.67 EUR instead of 9.10 EUR. No welded part of the catalogue costs less than 30.77 EUR.
+Buckling sets the size of this part: stress reaches only 127 of 235 MPa. The best welded part found for the same task takes 76 min and 4.3 kg, 92.72 EUR instead of 14.17 EUR. No welded part of the catalogue costs less than 55.20 EUR.
 
 `examples/welded_frame.json` has to reach 900 mm with 10 mm offcuts of 700 × 300 mm, so no single piece fits. It carries 8 kN:
 
 | | |
 | --- | --- |
 | Part | Six strips, 40 mm wide, 7 mm end welds |
-| Labour and material | 51 min, 10.6 kg, 72.39 EUR |
-| Gap within the catalogue | 1.9 % |
+| Labour and material | 72 min, 10.6 kg, 102.70 EUR |
+| Gap within the catalogue | 1.7 % |
 | Stress and buckling | 81 of 235 MPa; factor 1.82, needed 1.5 |
 | Time | 2.4 s to search (one core) |
 
@@ -200,10 +207,19 @@ The goal is chosen at the top of the setup: "Stiffest shape for a given mass" or
 
 ## Open questions
 
-1. **Processes and rates:** which processes are available, and what are realistic times?
-2. **Weighting:** are 60 EUR/h and 2 EUR/kg reasonable (A2), or should labour always come first?
+1. **Calibration:** how far are the typical values from measured times for a few real parts?
 
 ## Sources
+
+Times and prices, all read on 2026-12-27:
+
+- GYS cutting speeds for plasma and oxy-fuel: brochure at wulf-kfz.de
+- Farkas, Jármai: Optimum design and cost of welded structures (2000), cutting and grinding, assembly and tacking: https://real.mtak.hu/84597/6/optimum_design_jarmai_2000.pdf
+- The Fabricator, December 2009, benchmark times per operation: https://files.engineering.com/files/81494730-99c3-4bae-afb3-c3fa69bbaedf/Time_analysis_to_measure_shop_floor_efficiency_03.pdf
+- Hourly rates: https://werkflow.de/metallbau-stundensatz, https://werkflow.de/schlosser-stundensatz, https://jobaushilfe.de/kosten/metallbau
+- Plate prices: Jücker price list 08/2025 (stahlhandel-juecker.de), https://stahlshop.de, layer-grosshandel.de, traegerwerk.com
+
+Method:
 
 - Jármai, Farkas, Markó: Economy of a high power welding technology, IIW Doc. XV-1095-01 (2001), welding time formula: https://core.ac.uk/download/163098758.pdf
 - Fairclough, Gilbert: Layout optimization of simplified trusses using mixed integer linear programming with runtime generation of constraints (2020): https://doi.org/10.1007/s00158-019-02449-7

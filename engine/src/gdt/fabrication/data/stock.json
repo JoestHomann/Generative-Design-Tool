@@ -1,5 +1,5 @@
 {
-  "description": "Stock the fabrication mode can use. Prices are placeholders, not quotes.",
+  "description": "Stock the fabrication mode can use. Prices are net, for single sheets of 50 to 100 kg in Germany at the end of 2026: 2.30 to 2.88 EUR/kg found, wholesale from 1.51, 2.30 used; S355J2 about 0.13 EUR/kg more.",
   "stock": [
     {
       "id": "s235-plate-3",
@@ -9,7 +9,7 @@
       },
       "form": "plate",
       "thickness_mm": 3.0,
-      "price_EUR_per_kg": 2.0
+      "price_EUR_per_kg": 2.3
     },
     {
       "id": "s235-plate-5",
@@ -19,7 +19,7 @@
       },
       "form": "plate",
       "thickness_mm": 5.0,
-      "price_EUR_per_kg": 2.0
+      "price_EUR_per_kg": 2.3
     },
     {
       "id": "s235-plate-8",
@@ -29,7 +29,7 @@
       },
       "form": "plate",
       "thickness_mm": 8.0,
-      "price_EUR_per_kg": 2.0
+      "price_EUR_per_kg": 2.3
     },
     {
       "id": "s235-plate-10",
@@ -39,7 +39,7 @@
       },
       "form": "plate",
       "thickness_mm": 10.0,
-      "price_EUR_per_kg": 2.0
+      "price_EUR_per_kg": 2.3
     },
     {
       "id": "s355-plate-3",
@@ -49,7 +49,7 @@
       },
       "form": "plate",
       "thickness_mm": 3.0,
-      "price_EUR_per_kg": 2.0
+      "price_EUR_per_kg": 2.45
     },
     {
       "id": "s355-plate-5",
@@ -59,7 +59,7 @@
       },
       "form": "plate",
       "thickness_mm": 5.0,
-      "price_EUR_per_kg": 2.0
+      "price_EUR_per_kg": 2.45
     },
     {
       "id": "s355-plate-8",
@@ -69,7 +69,7 @@
       },
       "form": "plate",
       "thickness_mm": 8.0,
-      "price_EUR_per_kg": 2.0
+      "price_EUR_per_kg": 2.45
     },
     {
       "id": "s355-plate-10",
@@ -79,7 +79,7 @@
       },
       "form": "plate",
       "thickness_mm": 10.0,
-      "price_EUR_per_kg": 2.0
+      "price_EUR_per_kg": 2.45
     }
   ]
 }

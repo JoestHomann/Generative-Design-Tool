@@ -95,13 +95,13 @@ def facts(cert: PlateCertificate) -> list[tuple[str, str]]:
 
 
 def work_steps(cert: PlateCertificate) -> Table:
-    """Step, quantity, minutes. Steps with rates nobody has confirmed are marked."""
+    """Step, quantity, minutes. Steps with default times are marked."""
     if not cert.found:
         return []
     out: Table = []
     for s in cert.data["work_steps"]:
         name, unit = STEPS.get(s["process"], (str(s["name"]), str(s["unit"])))
-        out.append((name + (" *" if s["origin"] == "assumption" else ""),
+        out.append((name + ("" if s["origin"] == "user" else " *"),
                     f"{s['quantity']:.4g} {unit}", f"{s['minutes']:.1f}"))
     return out
 
@@ -155,9 +155,9 @@ def sentences(cert: PlateCertificate) -> dict[str, str]:
     """Notes under the tables."""
     if not cert.found:
         return {}
-    guessed = any(s["origin"] == "assumption" for s in cert.data["work_steps"])
-    out = {"steps": "* Minutes from rough guesses. Enter your own times in the setup."
-           if guessed else "",
+    typical = any(s["origin"] != "user" for s in cert.data["work_steps"])
+    out = {"steps": "* Typical times for a small workshop. Enter your own in the setup."
+           if typical else "",
            "strength": "Not checked: fatigue, distortion from welding, the heat-affected zone "
                        "and the connection to other parts."}
     if cert.data["part"]["kind"] == "strips":

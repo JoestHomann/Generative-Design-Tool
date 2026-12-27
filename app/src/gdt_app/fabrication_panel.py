@@ -248,7 +248,7 @@ class FabricationPanel(QWidget):
         self.mesh_label.setText(text)
 
     def _refresh_processes(self, given: dict[str, dict[str, Any]]) -> None:
-        guesses = []
+        typical = []
         for key, process in self.default_processes.items():
             own = given.get(key, {})
             on = bool(own.get("available", True))
@@ -258,11 +258,11 @@ class FabricationPanel(QWidget):
                 box = self.rates[key, rate]
                 show_value(box, own.get(rate, process[rate]))
                 box.setEnabled(on)
-            if on and process["origin"] == "assumption" and not any(r in own for r in RATES):
-                guesses.append(self.available[key].text())
-        self.rates_note.setText(self.tr("Still rough guesses, please enter your own times: {names}"
-                                        ).format(names=", ".join(guesses)) if guesses else "")
-        self.rates_note.setVisible(bool(guesses))
+            if on and not any(r in own for r in RATES):
+                typical.append(self.available[key].text())
+        self.rates_note.setText(self.tr("Typical times, enter your own if you can: {names}"
+                                        ).format(names=", ".join(typical)) if typical else "")
+        self.rates_note.setVisible(bool(typical))
 
     # ------------------------------------------------------------ plates
 
@@ -299,7 +299,7 @@ class FabricationPanel(QWidget):
 
     def _add_plate(self) -> None:
         plate = {"id": "", "name": "", "material": {"id": "s235jr"}, "form": "plate",
-                 "thickness_mm": 5.0, "price_EUR_per_kg": 2.0}
+                 "thickness_mm": 5.0, "price_EUR_per_kg": 2.3}
         dialog = PlateDialog(plate, self.library, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.put_plate(dialog.value())

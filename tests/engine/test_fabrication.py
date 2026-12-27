@@ -99,7 +99,7 @@ def test_result_is_the_best_of_all_parts(force: float) -> None:
     setup = parse(raw, materials.load_library())
     cat = catalogue.build(setup)
     time, mass = catalogue.labour_and_mass(setup, cat)
-    cost = time + 2.0 * mass
+    cost = time * 65 / 60 + 2.3 * mass
     finder = search.Search(setup, cat)
     holding = [cost[i, k] for i in range(cost.shape[0]) for k in range(cost.shape[1])
                if finder.reject(i, k) is None]
@@ -120,11 +120,12 @@ def test_work_steps_follow_the_rates(heavy: dict[str, Any]) -> None:
                for r in rings]
     edge = n * sum(lengths) / 1000
     weld = (n - 1) * 0.3 * lengths[0] / 1000
-    want = {"cut": 0.5 * n + 0.5 * edge, "deburr": 0.3 * n + 1.0 * edge, "tack": n - 1.0,
+    want = {"cut": 3.0 * n + 1.4 * edge, "deburr": 1.0 * n + 0.4 * edge, "tack": n - 1.0,
             "weld": 3.81 * weld}
     assert {s["process"]: s["minutes"] for s in heavy["work_steps"]} == pytest.approx(want)
     assert part["minutes"] == pytest.approx(sum(want.values()))
-    assert part["cost_EUR"] == pytest.approx(part["minutes"] + 2.0 * part["material_kg"])
+    assert part["cost_EUR"] == pytest.approx(part["minutes"] * 65 / 60
+                                               + 2.3 * part["material_kg"])
 
 
 def test_without_welding_there_is_one_layer() -> None:

@@ -5,7 +5,7 @@
   "element_size_mm": 20.0,
   "stock": [
     {"id": "offcuts-10", "name": "S235JR offcuts, 10 mm", "material": {"id": "s235jr"},
-     "form": "plate", "thickness_mm": 10.0, "price_EUR_per_kg": 2.0, "sheet_mm": [700.0, 300.0]}
+     "form": "plate", "thickness_mm": 10.0, "price_EUR_per_kg": 2.3, "sheet_mm": [700.0, 300.0]}
   ],
   "supports": [
     {"x_mm": 0.0, "y_mm": 0.0, "width_mm": 0.0, "height_mm": 600.0, "fix": "xy"}
