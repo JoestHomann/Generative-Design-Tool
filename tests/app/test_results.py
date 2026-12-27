@@ -63,6 +63,11 @@ def test_damaged_certificate_is_refused(without_shape_proof: dict[str, Any],
         results.read(data)
 
 
+def test_other_kind_of_certificate_is_refused(without_shape_proof: dict[str, Any]) -> None:
+    with pytest.raises(results.UnreadableCertificate, match="fabrication"):
+        results.read({**without_shape_proof, "kind": "fabrication"})
+
+
 @pytest.mark.parametrize("data", [None, [], 3, {}, {"schema": "gdt-certificate"}])
 def test_other_files_are_refused(data: Any) -> None:
     with pytest.raises(results.UnreadableCertificate):

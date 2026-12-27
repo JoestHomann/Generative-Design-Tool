@@ -58,6 +58,7 @@ class SetupPanel(QWidget):
         self.item_form = QFormLayout(self.item_group)
         layout.addWidget(self.item_group)
         layout.addWidget(self._part_group())
+        layout.addWidget(self._optimization_group())
         layout.addWidget(self._material_group())
         layout.addWidget(self._loads_group())
         layout.addWidget(self._settings_group())
@@ -72,22 +73,30 @@ class SetupPanel(QWidget):
         form = QFormLayout(group)
         self.width_box, self.height_box = number(low=0.001), number(low=0.001)
         self.thickness_box = number(low=0.001)
+        for box, key in ((self.width_box, "width_mm"), (self.height_box, "height_mm"),
+                         (self.thickness_box, "thickness_mm")):
+            box.valueChanged.connect(lambda v, k=key: self.document.set_envelope(**{k: v}))
+        form.addRow(self.tr("Width"), self.width_box)
+        form.addRow(self.tr("Height"), self.height_box)
+        form.addRow(self.tr("Thickness"), self.thickness_box)
+        return group
+
+    def _optimization_group(self) -> QGroupBox:
+        """What only the topology optimization needs, apart from the part itself."""
+        group = QGroupBox(self.tr("Optimization"))
+        form = QFormLayout(group)
         self.element_box = number(low=0.001, step=0.5)
         self.mesh_label = QLabel()
         self.mesh_label.setWordWrap(True)
         self.budget_box = number(" %", 0.1, 100.0, 1, 5.0)
         self.member_box = number(step=0.5)
         self.member_box.setToolTip(self.tr("Thinnest strut the optimizer should make"))
-        for box, key in ((self.width_box, "width_mm"), (self.height_box, "height_mm"),
-                         (self.thickness_box, "thickness_mm"), (self.element_box, "element_size")):
-            box.valueChanged.connect(lambda v, k=key: self.document.set_envelope(**{k: v}))
+        self.element_box.valueChanged.connect(
+            lambda v: self.document.set_envelope(element_size=v))
         self.budget_box.valueChanged.connect(
             lambda v: self.document.set("material_budget", round(v / 100, 6)))
         self.member_box.valueChanged.connect(
             lambda v: self.document.set("min_member_size_mm", v))
-        form.addRow(self.tr("Width"), self.width_box)
-        form.addRow(self.tr("Height"), self.height_box)
-        form.addRow(self.tr("Thickness"), self.thickness_box)
         form.addRow(self.tr("Material budget"), self.budget_box)
         form.addRow(self.tr("Minimum member size"), self.member_box)
         form.addRow(self.tr("Element size"), self.element_box)

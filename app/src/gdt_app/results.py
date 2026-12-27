@@ -46,6 +46,9 @@ def read(data: Any) -> Certificate:
     try:
         if data["schema"] != "gdt-certificate":
             raise UnreadableCertificate("This file is not a certificate of this tool.")
+        if "kind" in data:  # its gap would mean something else than the wording below
+            raise UnreadableCertificate(f"This version cannot show certificates of the kind "
+                                        f"'{data['kind']}'.")
         issues = engine_setup.format_issues(data["setup"])
         if issues:
             raise UnreadableCertificate("The setup in the certificate is not readable: "
