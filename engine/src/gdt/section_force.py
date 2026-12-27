@@ -57,10 +57,13 @@ TOLERANCE = 1e-4            # likewise
 CLOSEST = 0.03              # distance of two points, relative to the box
 PATIENCE = 2                # rounds that raise the bound by less than PROGRESS
 UPDATES = 3                 # of the references on the coarse mesh
-ROUNDS = 4                  # the same on finer ones
+ROUNDS = 2                  # the same on finer ones
+STEP = 0.25                 # first step of the references towards the relaxed solution
 ROUND_POINTS = 4            # new points per round
 SHARPEN_ELEMENTS = 60_000   # their fields are improved further on meshes finer than this
+FINE_ELEMENTS = 200_000     # and even finer than this
 SHARPEN_BELOW = 0.03        # if their value exceeds the target by less than this
+FINE_BELOW = 0.015          # likewise for the even finer mesh
 SHARPEN_WEIGHT = 0.05       # and they matter at the minimum
 RING_RISE = 0.015           # of the bound at the first points around the best force, relative
 NEAR = 0.9                  # a minimum with a larger weight is at a corner
@@ -186,10 +189,10 @@ class _Cover:
             # one solver per mesh and thread
             mine = self.local.__dict__.setdefault("equations", {})
             r.cases.__dict__["equations"] = mine.setdefault(level, r.cases.equations)
-            r.density = start.density
+            r.density, r.step = start.density, STEP
             r.cases.reference = _with_end(start.cases.reference, r.cases.loads.end)
             bound = (r.evaluate(fade, max(rounds, UPDATES)) if level == 0
-                     else r.polish(fade, rounds))
+                     else r.polish(fade, rounds, STEP))
             state = None if bound is None else Carried.begin(self.framed, r, fade, bound)
         if state is not None:
             if own is None:
@@ -198,13 +201,15 @@ class _Cover:
                 own.append((key, (force, state.relaxation)))
         return state
 
-    def sharpest(self, force: FloatArray) -> Carried | None:
-        """The best proof that is worth its time away from the most favourable force."""
-        state = self.proof(force, self.sharp)
+    def sharper(self, state: Carried | None, elements: int) -> Carried | None:
+        """Carried to finer meshes until they have so many elements."""
         while (state is not None and state.problem.nx < self.finest.nx
-               and state.problem.n_elements < SHARPEN_ELEMENTS):
+               and state.problem.n_elements < elements):
             state = state.finer(0)
         return state
+
+    def finished(self, state: Carried) -> bool:
+        return state.problem.nx >= self.finest.nx or state.problem.n_elements >= FINE_ELEMENTS
 
     def fields(self, state: Carried) -> Fields:
         """The proof with the value that holds for the loads of the finest mesh."""
@@ -256,21 +261,26 @@ def _with_end(q: FloatArray, end: FloatArray) -> FloatArray:
     return out
 
 
+def _halved(q: FloatArray) -> FloatArray:
+    """The same reference on the mesh with half the element size."""
+    wide = np.repeat(q, 2, axis=1)
+    out: FloatArray = np.empty((2 * len(wide) - 1, *wide.shape[1:]))
+    out[::2], out[1::2] = wide, (wide[:-1] + wide[1:]) / 2
+    return out
+
+
 def _on_mesh(fields: Fields, columns: int) -> FloatArray:
     q, have = fields.reference, fields.columns
     while have < columns:
-        wide = np.repeat(q, 2, axis=1)
-        q = np.empty((2 * len(wide) - 1, *wide.shape[1:]))
-        q[::2], q[1::2] = wide, (wide[:-1] + wide[1:]) / 2
-        have *= 2
+        q, have = _halved(q), 2 * have
     return q
 
 
 def _towards_best(evaluate: Callable[[FloatArray], FloatArray | None], force: FloatArray
                   ) -> tuple[FloatArray, FloatArray]:
-    """The force for which the bound is lowest, and the slope of t there. ``evaluate`` returns the multiplier t; the
-    derivative of the bound is -2 t, so t vanishes there. Newton's method with differences for
-    the first slopes and Broyden's updates after that."""
+    """The force for which the bound is lowest, and the slope of ``evaluate`` there, which returns
+    the derivative of the bound times -1/2. Newton's method with differences for the first slopes
+    and Broyden's updates after that."""
     step = FIRST_STEP * float(np.abs(force).max())
     t = evaluate(force)
     if t is None:
@@ -325,11 +335,13 @@ def with_best_force(coarse: Problem, relaxation: Relaxation
     if first.evaluate(fade, faded_bound.REFERENCE_UPDATES) is None:
         return None
 
-    def multiplier(force: FloatArray) -> FloatArray | None:
+    pull = cases.loads.pull(between, fade)
+
+    def descent(force: FloatArray) -> FloatArray | None:
         r = given(force, first.density)
         found, passed = r.evaluate(fade, UPDATES), r.cases.loads.passed
-        return None if found is None or passed is None else passed.jump
-    last = given(_towards_best(multiplier, force)[0], first.density)
+        return None if found is None or passed is None else passed.jump - pull / 2
+    last = given(_towards_best(descent, force)[0], first.density)
     bound = last.evaluate(fade, faded_bound.REFERENCE_UPDATES)
     return None if bound is None else (bound, last, fade)
 
@@ -342,11 +354,13 @@ def cover(framed: Problem, coarse: Problem, relaxation: Relaxation, fade: Fade,
     assert passed is not None and relaxation.density is not None
     work = _Cover(framed, coarse, relaxation.stretch, fade, halvings, relaxation)
 
-    def multiplier(force: FloatArray) -> FloatArray | None:
+    pull = work.loads.pull(work.between, work.finest_fade)
+
+    def descent(force: FloatArray) -> FloatArray | None:
         state = work.proof(force, work.rough)
         condition = None if state is None else state.relaxation.cases.loads.passed
-        return None if condition is None else condition.jump
-    centre, slope = _towards_best(multiplier, passed.values)
+        return None if condition is None else condition.jump - pull / 2
+    centre, slope = _towards_best(descent, passed.values)
     first = work.proof(centre, work.sharp, rounds=faded_bound.POLISH_ROUNDS)
     while first is not None and first.problem.nx < work.finest.nx:
         first = first.finer()
@@ -371,24 +385,30 @@ def cover(framed: Problem, coarse: Problem, relaxation: Relaxation, fade: Fade,
         outside.append((k, side, found))
         (low if side < 0 else high)[k] = side * found.condition.values[0]
 
-    sharp = {0}
+    states = {0: first}                    # of the sharp proofs
 
     def prove(wanted: list[tuple[FloatArray, bool, int | None]]) -> bool:
         """New points, or sharper proofs for existing ones: force, whether the proof is to be
         sharp, and the index of an existing point."""
-        def one(item: tuple[FloatArray, bool, int | None]) -> Fields | None:
-            state = work.sharpest(item[0]) if item[1] else work.proof(item[0], work.rough)
-            return None if state is None else work.fields(state)
-        for (_, sharpest, at), found in zip(wanted, work.in_parallel(one, wanted)):
+        def one(item: tuple[FloatArray, bool, int | None]) -> tuple[Carried, Fields] | None:
+            force, sharp, at = item
+            if at in states:
+                state = work.sharper(states[at], FINE_ELEMENTS)
+            elif sharp:
+                state = work.sharper(work.proof(force, work.sharp), SHARPEN_ELEMENTS)
+            else:
+                state = work.proof(force, work.rough)
+            return None if state is None else (state, work.fields(state))
+        for (_, sharp, at), found in zip(wanted, work.in_parallel(one, wanted)):
             if found is None:
                 return False
             if at is None:
                 at = len(points)
-                points.append(found)
+                points.append(found[1])
             else:
-                points[at] = found
-            if sharpest:
-                sharp.add(at)
+                points[at] = found[1]
+            if sharp:
+                states[at] = found[0]
             fresh.append(at)
         return True
 
@@ -417,7 +437,8 @@ def cover(framed: Problem, coarse: Problem, relaxation: Relaxation, fade: Fade,
         cells = Delaunay((forces - low) / size).simplices.tolist()
         values = np.array([p.value for p in points])
         # no division gets above the sharpest proofs themselves
-        target = min(target, float(min(values[list(sharp)])) * (1 - TOLERANCE))
+        target = min(target, float(min(values[c] for c, state in states.items()
+                                       if work.finished(state))) * (1 - TOLERANCE))
         results = sorted(((*lowest(values[c], bends[np.ix_(c, c)]), c) for c in cells),
                          key=lambda r: r[0])
         if results[0][0] > best[0]:
@@ -434,11 +455,12 @@ def cover(framed: Problem, coarse: Problem, relaxation: Relaxation, fade: Fade,
             # Near the best force the bound is hardly above the target, so there all corners need
             # sharp proofs. Only if they have them, the cell is too large.
             weak = [(values[c], c) for c, w in zip(cell, weights) if w > SHARPEN_WEIGHT
-                    and values[c] < target * (1 + SHARPEN_BELOW) and c not in sharp]
+                    and (values[c] < target * (1 + SHARPEN_BELOW) if c not in states else
+                         values[c] < target * (1 + FINE_BELOW) and not work.finished(states[c]))]
             if weak:
                 c = min(weak)[1]
-                sharp.add(c)
-                wanted.append((forces[c], True, c))
+                if all(at != c for _, _, at in wanted):
+                    wanted.append((forces[c], True, c))
                 continue
             place = weights @ forces[cell]
             if weights.max() > NEAR:       # the middle of the longest side at that corner

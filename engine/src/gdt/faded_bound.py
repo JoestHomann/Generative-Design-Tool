@@ -575,6 +575,14 @@ class Loads:
                      Passed(self.lines(stretch), np.eye(force.size), force,
                             np.zeros(force.size)))
 
+    def pull(self, stretch: Stretch, fade: Fade) -> FloatArray:
+        """Derivative of K with respect to the force that a stretch between supports passes on.
+        That of the bound is this minus 2 t."""
+        def constant(force: FloatArray) -> float:
+            return self.with_force(stretch, force).known(fade)
+        size = self.end.shape[1]
+        return np.array([constant(e) - constant(np.zeros(size)) for e in np.eye(size)])
+
     @staticmethod
     def middle(fade: Fade) -> FloatArray:
         out: FloatArray = (fade.entries[:-1] + fade.entries[1:]) / 2
@@ -644,12 +652,13 @@ class Relaxation:
         fine[::2], fine[1::2] = q, (q[:-1] + q[1:]) / 2
         self.cases.reference = fine
 
-    def polish(self, fade: Fade, rounds: int = POLISH_ROUNDS) -> FadedBound | None:
+    def polish(self, fade: Fade, rounds: int = POLISH_ROUNDS, step: float = 1.0
+               ) -> FadedBound | None:
         """The bound after ``start_from``. The relaxation is only improved while that helps the
         bound: with one density per element, a converged solution has checkerboards, which
         make the bound worse."""
         self.iterations, self.tolerance = POLISH_ITERATIONS, ASCENT_TOLERANCE
-        self.step = 1.0
+        self.step = step
         best = self.evaluate(fade, rounds, patience=2)
         self.iterations, self.tolerance = ITERATIONS, TOLERANCE
         return best
