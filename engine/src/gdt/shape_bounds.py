@@ -45,7 +45,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 from scipy.optimize import minimize_scalar
 
-from . import faded_bound, fem, linsolve, refine, topology
+from . import faded_bound, fem, linsolve, refine, section_force, topology
 from .filling import fill
 from .setup import Problem, coarser, finer
 
@@ -680,20 +680,73 @@ def _faded_loads(problem: Problem, cases: list[list[_Edge]], stretch: faded_boun
     return out
 
 
-def _faded_relaxation(problem: Problem, stretch: faded_bound.Stretch
-                      ) -> faded_bound.Relaxation:
-    """The faded relaxation of a problem already in its frame."""
+def _faded_relaxation(problem: Problem, stretch: faded_bound.Stretch,
+                      force: FloatArray | None = None) -> faded_bound.Relaxation:
+    """The faded relaxation of a problem already in its frame. ``force`` is what the stretch
+    passes on, if it is given."""
     cases = boundary(problem)
-    return faded_bound.Relaxation(problem, stretch, _faded_loads(problem, cases, stretch),
+    between = replace(stretch, free_end=False, passes=False) if stretch.passes else stretch
+    loads = _faded_loads(problem, cases, between)
+    if stretch.passes:
+        assert force is not None
+        loads = loads.with_force(between, force)
+    return faded_bound.Relaxation(problem, stretch, loads,
                                   lambda k, u: external_work(problem, cases[k], u))
 
 
+@dataclass
+class Carried:
+    """A solved relaxation on its way to finer meshes. ``framed`` is the problem in its frame
+    on its own mesh."""
+
+    framed: Problem
+    problem: Problem                    # on the present mesh
+    relaxation: faded_bound.Relaxation
+    fade: faded_bound.Fade
+    bound: faded_bound.FadedBound
+    u: FloatArray
+    density: FloatArray                 # (ny, nx)
+
+    @classmethod
+    def begin(cls, framed: Problem, relaxation: faded_bound.Relaxation, fade: faded_bound.Fade,
+              bound: faded_bound.FadedBound) -> Carried:
+        """Right after ``relaxation`` was evaluated."""
+        assert relaxation.density is not None
+        return cls(framed, relaxation.problem, relaxation, fade, bound, relaxation.cases.u,
+                   relaxation.density @ relaxation.cases.weights)
+
+    def finer(self, rounds: int = faded_bound.POLISH_ROUNDS) -> Carried | None:
+        """The bound with fields on the mesh with half the element size. Without ``rounds``, or
+        if the mesh is too fine for it, nothing is solved: the fields are only improved."""
+        nx, ny = self.problem.nx, self.problem.ny
+        problem = (_coarsened(self.framed, 4 * self.problem.n_elements) if nx < self.framed.nx
+                   else replace(finer(self.problem), thickness=1.0))
+        before = self.relaxation.cases.loads.passed
+        fine = _faded_relaxation(problem, self.relaxation.stretch.scaled(2),
+                                 None if before is None else before.directions.T @ before.values)
+        if before is not None and fine.cases.loads.passed is not None:
+            fine.cases.loads.passed = replace(before, lines=fine.cases.loads.passed.lines)
+        fade = self.fade.refined()
+        if rounds and problem.n_elements * fine.cases.count ** 2 <= DIRECT_ELEMENTS:
+            fine.start_from(self.relaxation)
+            found = fine.polish(fade, rounds)
+            return None if found is None else Carried.begin(self.framed, fine, fade, found)
+        fine.take_references(self.relaxation)
+        density = np.repeat(np.repeat(self.density, 2, axis=0), 2, axis=1)
+        # the level is an energy per element, whose area is a quarter of the last one's
+        bound, density = refine.improved_bound(fine, fade, fem.prolonged(self.u, nx, ny),
+                                               density, self.bound.level / 4)
+        return Carried(self.framed, problem, fine, fade, bound,
+                       faded_bound.stacked(bound.displacements), density)
+
+
 def best_bound(problem: Problem, cases: list[list[_Edge]], nus: list[float], halvings: int
-               ) -> faded_bound.FadedBound | None:
+               ) -> faded_bound.FadedBound | section_force.ForceBound | None:
     """The best lower bound with a translation that varies over the envelope, with fields on a
     mesh finer than the problem's by ``halvings``. ``nus`` are good constant translations, if
     the supports are statically determinate rollers. Without any stretch free of supports the
-    translation is zero, which leaves the plain relaxation."""
+    translation is zero, which leaves the plain relaxation. For a stretch between supports and
+    one load case, a case distinction over the section force follows (section_force.py)."""
     nx, ny, nu = problem.nx, problem.ny, problem.material.poissons_ratio
     if all(determinant_integral(edges) is not None for edges in cases):
         side = "left" if nx >= ny else "bottom"  # vary along the longer side
@@ -720,37 +773,22 @@ def best_bound(problem: Problem, cases: list[list[_Edge]], nus: list[float], hal
         bound = relaxation.evaluate(fade, faded_bound.REFERENCE_UPDATES)
         if bound is not None and (best is None or bound.value > best[0].value):
             best = (bound, framed, coarse, relaxation, fade)
+        if len(cases) == 1 and not stretch.free_end:
+            given = section_force.with_best_force(coarse, relaxation)
+            if given is not None and (best is None or given[0].value > best[0].value):
+                best = (given[0], framed, coarse, *given[1:])
     if best is None:
         return None
-    result, framed, current, relaxation, fade = best
-    u = relaxation.cases.u
-    assert relaxation.density is not None
-    density = relaxation.density @ relaxation.cases.weights
-    while current.nx < framed.nx * 2 ** halvings:  # mesh by mesh, each from the last one
-        nx, ny = current.nx, current.ny
-        current = (_coarsened(framed, 4 * current.n_elements) if nx < framed.nx
-                   else replace(finer(current), thickness=1.0))
-        fine = _faded_relaxation(current, relaxation.stretch.scaled(2))
-        fade = fade.refined()
-        direct = current.n_elements * len(cases) ** 2 <= DIRECT_ELEMENTS
-        if direct:
-            fine.start_from(relaxation)
-        else:
-            fine.take_references(relaxation)
-        relaxation = fine
-        if direct:
-            found = fine.polish(fade)
-            if found is None or fine.density is None:
-                return None
-            result, u = found, fine.cases.u
-            density = fine.density @ fine.cases.weights
-            continue
-        u = fem.prolonged(u, nx, ny)
-        density = np.repeat(np.repeat(density, 2, axis=0), 2, axis=1)
-        # the level is an energy per element, whose area is a quarter of the last one's
-        result, density = refine.improved_bound(fine, fade, u, density, result.level / 4)
-        u = faded_bound.stacked(result.displacements)
-    return result
+    bound, framed, coarse, relaxation, fade = best
+    if relaxation.stretch.passes:
+        return section_force.cover(framed, coarse, relaxation, fade, halvings)
+    state = Carried.begin(framed, relaxation, fade, bound)
+    while state.problem.nx < state.framed.nx * 2 ** halvings:
+        following = state.finer()
+        if following is None:
+            return None
+        state = following
+    return state.bound
 
 
 def _coarsened(problem: Problem, limit: int = SEARCH_ELEMENTS) -> Problem:

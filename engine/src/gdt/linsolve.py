@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
-from typing import Any
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, TypeVar
 
 import numpy as np
 import scipy.sparse as sp
@@ -11,6 +14,10 @@ import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
 FloatArray = NDArray[np.float64]
+Item = TypeVar("Item")
+Result = TypeVar("Result")
+
+THREADS = 4      # each with its own factorization in memory
 
 try:
     import pypardiso
@@ -70,3 +77,20 @@ class SpdSolver:
 def symmetric_product(upper: sp.csr_matrix, x: FloatArray) -> FloatArray:
     out: FloatArray = upper @ x + upper.T @ x - (upper.diagonal() * x.T).T
     return out
+
+
+def in_threads(work: Callable[[Item], Result], items: list[Item]) -> list[Result]:
+    """Independent pieces of work with solves of their own, side by side. The time goes into
+    PARDISO and NumPy, which let other threads run. PARDISO then uses one thread for each."""
+    threads = min(THREADS, os.cpu_count() or 1, len(items))
+    if threads < 2 or pypardiso is None:
+        return [work(item) for item in items]
+    with ThreadPoolExecutor(threads, initializer=_one_solver_thread) as pool:
+        return list(pool.map(work, items))
+
+
+def _one_solver_thread() -> None:
+    limit = getattr(pypardiso.PyPardisoSolver(mtype=_SPD).libmkl, "MKL_Set_Num_Threads_Local",
+                    None)
+    if limit is not None:
+        limit(ctypes.c_int(1))

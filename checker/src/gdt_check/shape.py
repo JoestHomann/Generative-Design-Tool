@@ -354,6 +354,184 @@ def _strains(u: FArr, x: float, y: float) -> FArr:
     return np.stack([dx[..., 0], dy[..., 1], dx[..., 1] + dy[..., 0]], axis=-1)
 
 
+class _Frame:
+    """The problem seen with the stated side on the left, and what the loads and supports say
+    about the columns of elements."""
+
+    def __init__(self, setup: dict[str, Any], preserved: BArr, keep_out: BArr, side: str):
+        if side not in ("left", "right", "bottom", "top"):
+            raise ProofError("unknown side")
+        self.setup, (self.preserved, self.keep_out) = _to_frame(setup, [preserved, keep_out],
+                                                                side)
+        self.ny, self.nx = self.preserved.shape
+        h = float(self.setup["envelope"]["width_mm"]) / self.nx
+        self.held = _supports(self.setup, self.nx, self.ny, h)
+        self.loads = [_loads(case, self.nx, self.ny, h) for case in self.setup["load_cases"]]
+        self.count = len(self.loads)
+        self.blocked = np.zeros(self.nx, dtype=bool)
+        for a, b in [*self.held, *(edge for loads in self.loads for edge in loads)]:
+            if a[1] == b[1]:
+                self.blocked[a[0]] = True
+
+    def lines(self, first: int, last: int) -> slice:
+        """The columns from ``first`` to the first load or support: all carry the same force."""
+        inside = np.flatnonzero(self.blocked[first:last])
+        return slice(first, first + int(inside[0]) if inside.size else last)
+
+    def check_stretch(self, w: FArr, first: int, last: int, open_end: bool) -> None:
+        for a, b in self.held:
+            if max(a[0], b[0]) > first and (open_end or min(a[0], b[0]) < last):
+                raise ProofError("a support lies inside the stretch")
+        if w[:first + 1].any() or (not open_end and w[last:].any()):
+            raise ProofError("the translation does not vanish at the supports")
+
+    def check_loads(self, w: FArr) -> None:
+        if np.diff(w, axis=0)[self.blocked].any():
+            raise ProofError("the translation varies beside a load or support")
+
+    def work(self, us: list[FArr], parts: int) -> tuple[float, float]:
+        """Twice the work of the loads, and the largest motion of a support. The displacements
+        live on a mesh with ``parts`` times larger elements."""
+        gauss, gw = np.polynomial.legendre.leggauss(5)
+        gauss, gw = (gauss + 1) / 2, gw / 2
+        total, motion = 0.0, 0.0
+        for u, loads in zip(us, self.loads):
+            def at(p: tuple[int, int], u: FArr = u) -> FArr:
+                i, j = min(p[0] // parts, u.shape[1] - 2), min(p[1] // parts, u.shape[0] - 2)
+                x, y = p[0] / parts - i, p[1] / parts - j
+                out: FArr = ((u[j, i] * (1 - x) + u[j, i + 1] * x) * (1 - y)
+                             + (u[j + 1, i] * (1 - x) + u[j + 1, i + 1] * x) * y)
+                return out
+            for (a, b), fix in self.held.items():
+                for k, c in enumerate("xy"):
+                    if c in fix:
+                        motion = max(motion, abs(at(a)[k]), abs(at(b)[k]))
+            for (a, b), entry in loads.items():
+                axis = 0 if a[1] == b[1] else 1
+                moved = np.outer(1 - gauss, at(a)) + np.outer(gauss, at(b))
+                total += 2 * float(np.sum(gw * np.sum(_load_at(entry, axis, gauss) * moved,
+                                                      axis=1)))
+        return total, motion
+
+
+class _Relaxed:
+    """The convex energy that remains for a translation W, on a mesh whose elements are
+    ``parts`` times larger than those of the frame: S = (H / 2 pi, or H / pi) |W'| / 2 and
+    R = weighted plane-stress form - X^T W Y - Y^T S Y."""
+
+    def __init__(self, frame: _Frame, w: FArr, scales: FArr, nu: float, open_curves: bool,
+                 parts: int = 1):
+        if frame.nx % parts or frame.ny % parts:
+            raise ProofError("a coarser mesh does not fit the design's")
+        nx, ny, count = frame.nx // parts, frame.ny // parts, frame.count
+        for k in range(1, parts):
+            between = w[:-1:parts] + (w[parts::parts] - w[:-1:parts]) * k / parts
+            if np.abs(w[k::parts] - between).max() > 1e-12 * np.abs(w).max(initial=1e-300):
+                raise ProofError("the translation is not linear on a coarser mesh")
+        w = w[::parts]
+        self.nx, self.ny, self.count = nx, ny, count
+        self.preserved, self.keep_out = (_coarser(m, parts)
+                                         for m in (frame.preserved, frame.keep_out))
+        self.room = (float(frame.setup["material_budget"]) * nx * ny
+                     - float(self.preserved.sum()))
+        # Y = dP/dy of one case from (sxx, syy, sxy); X likewise
+        self.up = np.kron(np.eye(count), [[0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
+        across = np.kron(np.eye(count), [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])
+        self.slope = np.diff(w, axis=0)
+        # beside loads and supports W is constant up to rounding of the borders in between
+        self.slope[np.abs(self.slope).max(axis=(1, 2)) <= 1e-13 * np.abs(w).max(initial=0.0)] = 0
+        self.varies = self.slope.any(axis=(1, 2))
+        # |W'| with the scales, by the eigenvalues of -Z^2
+        root = np.sqrt(scales)
+        z = self.slope / np.outer(root, root)
+        values, vectors = np.linalg.eigh(np.einsum("cki,ckj->cij", z, z))
+        absolute = np.einsum("cik,ck,cjk->cij", vectors, np.sqrt(np.maximum(values, 0.0)),
+                             vectors)
+        self.strength = (ny / (2 * np.pi if open_curves else 4 * np.pi) * absolute
+                         * np.outer(root, root))
+        self.strength[~self.varies] = 0.0
+        importance = [float(case["weight"]) for case in frame.setup["load_cases"]]
+        plain = np.kron(np.diag(importance), [[1, -nu, 0], [-nu, 1, 0], [0, 0, 2 * (1 + nu)]])
+        self.flexibility = []
+        for x in np.linspace(0.0, 1.0, POINTS):
+            form = across.T @ (w[:-1] * (1 - x) + w[1:] * x) @ self.up
+            r = (plain - (form + form.transpose(0, 2, 1)) / 2
+                 - self.up.T @ self.strength @ self.up)
+            if np.linalg.eigvalsh(r).min() <= 0:
+                raise ProofError("the translated energy is not convex")
+            self.flexibility.append(np.linalg.inv(r))
+
+    def reference(self, data: str) -> FArr:
+        """The reference field on all columns, zero where W is constant."""
+        size = 2 * self.count
+        full = np.zeros((self.ny + 1, self.nx, size))
+        full[:, self.varies] = decode(data, (self.ny + 1) * int(self.varies.sum()) * size
+                                      ).reshape(self.ny + 1, -1, size)
+        if np.abs(full[0]).max() > 1e-9 * np.abs(full).max(initial=1e-300):
+            raise ProofError("the reference field does not start at zero")
+        return full
+
+    def constant(self, q: FArr) -> float:
+        """1/2 integral q^T W' q' - integral q'^T S q'."""
+        dq = np.diff(q, axis=0)
+        return float(np.einsum("rci,cij,rcj->", q[:-1], self.slope, dq, optimize=True) / 2
+                     - np.einsum("rci,cij,rcj->", dq, self.strength, dq, optimize=True))
+
+    def displacements(self, claims: list[dict[str, Any]]) -> list[FArr]:
+        nx, ny = self.nx, self.ny
+        if len(claims) != self.count:
+            raise ProofError("load cases of the proof and the setup differ")
+        return [decode(c["displacement"], 2 * (nx + 1) * (ny + 1)).reshape(ny + 1, nx + 1, 2)
+                for c in claims]
+
+    def material(self, us: list[FArr], q: FArr, extra: FArr, level: float) -> float:
+        """The volume term: level times the free volume, plus what w exceeds the level by on
+        the free area, plus w on the preserved area, with w = (strain(u) - e)^T R^-1 (...).
+        ``extra`` is a part of e that is constant in every column."""
+        if not level >= 0:
+            raise ProofError("negative volume multiplier")
+        free = ~self.preserved & ~self.keep_out
+        tw = np.full(POINTS, 1.0 / (POINTS - 1))
+        tw[[0, -1]] /= 2
+        trapezoid = np.outer(tw, tw)
+        turn = np.einsum("ia,cij->caj", self.up, self.slope) / 2
+        push = np.einsum("ia,cij->caj", self.up, self.strength)
+        middle = q[-1] / 2
+        grid = np.linspace(0.0, 1.0, POINTS)
+        total = level * self.room
+        for rows in _blocks(self.ny, self.nx):
+            here = q[rows.start:rows.stop + 1]
+            dq = np.diff(here, axis=0)
+            density = np.empty((rows.stop - rows.start, self.nx, POINTS, POINTS))
+            steady = np.einsum("caj,rcj->rca", push, dq) + extra
+            for iy, y in enumerate(grid):
+                e = steady + np.einsum("caj,rcj->rca", turn, here[:-1] + y * dq - middle)
+                for ix, x in enumerate(grid):
+                    strain = np.concatenate([_strains(u[rows.start:rows.stop + 1], x, y)
+                                             for u in us], axis=-1) - e
+                    density[:, :, ix, iy] = np.einsum("rci,rci->rc", strain, np.einsum(
+                        "cij,rcj->rci", self.flexibility[ix], strain))
+            total += (float(np.sum(np.maximum(density[free[rows]] - level, 0.0) * trapezoid))
+                      + float(np.sum(density[self.preserved[rows]] * trapezoid)))
+        return total
+
+
+def _coarser(mask: BArr, parts: int) -> BArr:
+    ny, nx = mask.shape
+    blocks = mask.reshape(ny // parts, parts, nx // parts, parts)
+    out: BArr = blocks.any(axis=(1, 3))
+    if np.any(out != blocks.all(axis=(1, 3))):
+        raise ProofError("a region does not fit a coarser mesh of the proof")
+    return out
+
+
+def _scales(proof: dict[str, Any], count: int) -> FArr:
+    scales = np.array(proof["scales"], dtype=float)
+    if scales.shape != (2 * count,) or not (np.isfinite(scales).all() and scales.min() > 0):
+        raise ProofError("invalid scales")
+    return scales
+
+
 def _lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, keep_out: BArr,
            nu: float) -> tuple[float, float]:
     """Lower bound times E t from a translation W(x), and the largest support motion.
@@ -364,143 +542,245 @@ def _lower(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr, keep_o
     supports. Every shape satisfies
 
         compliance * E t >= known + 1/2 integral q^T W' q' - integral q'^T S q'
-                            + 2 work(u) - (volume term of w),
-
-    with S = (H / 2 pi, or H / pi) |W'| / 2, R = weighted plane-stress form - X^T W Y - Y^T S Y
-    and w = (strain(u) - e)^T R^-1 (strain(u) - e). See ADR 0002 to 0007."""
+                            + 2 work(u) - (volume term of w). See ADR 0002 to 0007."""
     side = proof["left_side"]
-    if side not in ("left", "right", "bottom", "top"):
-        raise ProofError("unknown side")
-    ny, nx = preserved.shape
-    fields = [_gradient(decode(a, 4 * (nx + 1) * (ny + 1)), nx, ny, side) for a in proof["airy"]]
-    setup, (preserved, keep_out) = _to_frame(setup, [preserved, keep_out], side)
-    ny, nx = preserved.shape
-    h = float(setup["envelope"]["width_mm"]) / nx
-    held = _supports(setup, nx, ny, h)
-    count = len(fields)
+    frame = _Frame(setup, preserved, keep_out, side)
+    nx, count = frame.nx, frame.count
     w = _translation(proof, nx, count)
-    scales = np.array(proof["scales"], dtype=float)
-    if scales.shape != (2 * count,) or not (np.isfinite(scales).all() and scales.min() > 0):
-        raise ProofError("invalid scales")
     first, last = int(proof["first_column"]), int(proof["last_column"])
     open_end, rollers = proof["free_end"], proof["rollers"]
     if not (isinstance(open_end, bool) and isinstance(rollers, bool) and 0 <= first < last <= nx
             and (last == nx or not open_end)):
         raise ProofError("invalid stretch")
     if rollers:
-        if not (_determinate(held) and open_end and first == 0):
+        if not (_determinate(frame.held) and open_end and first == 0):
             raise ProofError("the supports are not statically determinate rollers")
         for a in range(count):
             for b in range(count):
                 if a != b and w[:, 2 * a:2 * a + 2, 2 * b:2 * b + 2].any():
                     raise ProofError("coupled load cases on rollers are not covered")
     elif w.any():
-        for a_, b_ in held:
-            if max(a_[0], b_[0]) > first and (open_end or min(a_[0], b_[0]) < last):
-                raise ProofError("a support lies inside the stretch")
-        if w[:first + 1].any() or (not open_end and w[last:].any()):
-            raise ProofError("the translation does not vanish at the supports")
-    slope = np.diff(w, axis=0)
-    all_loads = [_loads(case, nx, ny, h) for case in setup["load_cases"]]
-    blocked = np.zeros(nx, dtype=bool)
-    for a_, b_ in [*held, *(edge for loads in all_loads for edge in loads)]:
-        if a_[1] == b_[1]:
-            blocked[a_[0]] = True
-    if slope[blocked].any():
-        raise ProofError("the translation varies beside a load or support")
-    varies = slope.any(axis=(1, 2))
-
-    identity = _Identity(fields, w)
-    del fields
-    full = np.zeros((ny + 1, nx, 2 * count))
-    full[:, varies] = decode(proof["reference"], (ny + 1) * int(varies.sum()) * 2 * count
-                             ).reshape(ny + 1, -1, 2 * count)
-    size = np.abs(full).max(initial=1e-300)
-    if np.abs(full[0]).max() > 1e-9 * size:
-        raise ProofError("the reference field does not start at zero")
-    # Y = dP/dy of one case from (sxx, syy, sxy); X likewise
-    up = np.kron(np.eye(count), [[0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
-    across = np.kron(np.eye(count), [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])
+        frame.check_stretch(w, first, last, open_end)
+    frame.check_loads(w)
+    relaxed = _Relaxed(frame, w, _scales(proof, count), nu, not open_end)
+    identity = _identity(proof, frame, side, w)
+    full = relaxed.reference(proof["reference"])
     known = identity.total
     extra = np.zeros((nx, 3 * count))
     gain = identity.upper[:-1] - identity.lower[:-1]   # Q at the upper end of each line
     if open_end:
-        if np.abs((full[-1] - gain)[varies]).max(initial=0.0) > 1e-7 * size:
+        if (np.abs((full[-1] - gain)[relaxed.varies]).max(initial=0.0)
+                > 1e-7 * np.abs(full).max(initial=1e-300)):
             raise ProofError("the reference field has wrong end values")
     else:
-        inside = np.flatnonzero(blocked[first:last])
-        lines = int(inside[0]) if inside.size else last - first
-        below = identity.lower[:-1] - identity.lower[first]
-        rise = np.diff(identity.upper, axis=0)[first:last]
-        passed = np.einsum("cij,cj->i", (w[:-1] + w[1:])[first:last] / 2, rise)
+        lines, up, slope = frame.lines(first, last), relaxed.up, relaxed.slope
+        below, passed = _of_unknown_force(identity, w, first, last)
         # terms linear in the unknown forces: move them from ``known`` to the prestrain
         known += 0.5 * float(np.einsum("ci,cij,cj->", below, slope, gain) + gain[first] @ passed)
         extra = np.einsum("cij,cj,ia->ca", slope, below, up) / 4
-        extra[first:first + lines] -= passed @ up / (4 * lines)
+        extra[lines] -= passed @ up / (4 * (lines.stop - lines.start))
+    us = relaxed.displacements(proof["load_cases"])
+    work, motion = frame.work(us, 1)
+    return (known + relaxed.constant(full) + work
+            - relaxed.material(us, full, extra, float(proof["level"]))), motion
 
-    # |W'| with the scales, by the eigenvalues of -Z^2
-    root = np.sqrt(scales)
-    z = slope / np.outer(root, root)
-    values, vectors = np.linalg.eigh(np.einsum("cki,ckj->cij", z, z))
-    absolute = np.einsum("cik,ck,cjk->cij", vectors, np.sqrt(np.maximum(values, 0.0)), vectors)
-    strength = ny / (4 * np.pi if open_end else 2 * np.pi) * absolute * np.outer(root, root)
-    strength[~varies] = 0.0
 
-    importance = [float(case["weight"]) for case in setup["load_cases"]]
-    plain = np.kron(np.diag(importance), [[1, -nu, 0], [-nu, 1, 0], [0, 0, 2 * (1 + nu)]])
-    grid = np.linspace(0.0, 1.0, POINTS)
-    tw = np.full(POINTS, 1.0 / (POINTS - 1))
-    tw[[0, -1]] /= 2
-    trapezoid = np.outer(tw, tw)
-    flexibility = []
-    for x in grid:
-        form = across.T @ (w[:-1] * (1 - x) + w[1:] * x) @ up
-        r = plain - (form + form.transpose(0, 2, 1)) / 2 - up.T @ strength @ up
-        if np.linalg.eigvalsh(r).min() <= 0:
-            raise ProofError("the translated energy is not convex")
-        flexibility.append(np.linalg.inv(r))
+def _identity(proof: dict[str, Any], frame: _Frame, side: str, w: FArr) -> _Identity:
+    nx, ny = (frame.ny, frame.nx) if side in ("bottom", "top") else (frame.nx, frame.ny)
+    return _Identity([_gradient(decode(a, 4 * (nx + 1) * (ny + 1)), nx, ny, side)
+                      for a in proof["airy"]], w)
 
-    gauss, gw = np.polynomial.legendre.leggauss(5)
-    gauss, gw = (gauss + 1) / 2, gw / 2
-    total, motion = known, 0.0
-    us = []
-    for claim, loads in zip(proof["load_cases"], all_loads):
-        u = decode(claim["displacement"], 2 * (nx + 1) * (ny + 1)).reshape(ny + 1, nx + 1, 2)
-        for (a_, b_), fix in held.items():
-            for k, c in enumerate("xy"):
-                if c in fix:
-                    motion = max(motion, abs(u[a_[1], a_[0], k]), abs(u[b_[1], b_[0], k]))
-        for (a_, b_), entry in loads.items():
-            axis = 0 if a_[1] == b_[1] else 1
-            moved = np.outer(1 - gauss, u[a_[1], a_[0]]) + np.outer(gauss, u[b_[1], b_[0]])
-            total += 2 * float(np.sum(gw * np.sum(_load_at(entry, axis, gauss) * moved, axis=1)))
-        us.append(u)
-    level = float(proof["level"])
-    if level < 0:
-        raise ProofError("negative volume multiplier")
-    room = float(setup["material_budget"]) * nx * ny - float(preserved.sum())
-    free = ~preserved & ~keep_out
-    total -= level * room
-    turn = np.einsum("ia,cij->caj", up, slope) / 2
-    push = np.einsum("ia,cij->caj", up, strength)
-    middle = full[-1] / 2
-    for rows in _blocks(ny, nx):
-        q = full[rows.start:rows.stop + 1]
-        dq = np.diff(q, axis=0)
-        total += float(np.einsum("rci,cij,rcj->", q[:-1], slope, dq, optimize=True) / 2
-                       - np.einsum("rci,cij,rcj->", dq, strength, dq, optimize=True))
-        density = np.empty((rows.stop - rows.start, nx, POINTS, POINTS))
-        steady = np.einsum("caj,rcj->rca", push, dq) + extra
-        for iy, y in enumerate(grid):
-            e = steady + np.einsum("caj,rcj->rca", turn, q[:-1] + y * dq - middle)
-            for ix, x in enumerate(grid):
-                strain = np.concatenate([_strains(u[rows.start:rows.stop + 1], x, y)
-                                         for u in us], axis=-1) - e
-                density[:, :, ix, iy] = np.einsum("rci,rci->rc", strain, np.einsum(
-                    "cij,rcj->rci", flexibility[ix], strain))
-        total -= (float(np.sum(np.maximum(density[free[rows]] - level, 0.0) * trapezoid))
-                  + float(np.sum(density[preserved[rows]] * trapezoid)))
-    return total, motion
+
+def _of_unknown_force(identity: _Identity, w: FArr, first: int, last: int
+                      ) -> tuple[FArr, FArr]:
+    """If c is the force that the first columns of a stretch between supports pass on, the known
+    term contains - 1/2 c^T (sum over the columns of W'^T below + passed). Returns both."""
+    below = identity.lower[:-1] - identity.lower[first]
+    rise = np.diff(identity.upper, axis=0)[first:last]
+    return below, np.einsum("cij,cj->i", (w[:-1] + w[1:])[first:last] / 2, rise)
+
+
+def _lower_for_every_force(proof: dict[str, Any], setup: dict[str, Any], preserved: BArr,
+                           keep_out: BArr, nu: float) -> tuple[float, float]:
+    """Lower bound times E t for a stretch between supports, whatever force c it passes on, and
+    the largest support motion. See ADR 0008.
+
+    1. Each point holds a proof for one value of c. Then the first-order field is known at both
+       ends of every line, and S has H / 2 pi. A multiplier t adds - 2 t c and a constant
+       prestrain in the first columns.
+    2. Between points, the fields are combined with weights w_i. All terms are linear or convex
+       in the right direction, except the quadratic form C = constant(q) - 2 t c. So the bound
+       is at least sum w_i b_i - sum_(i<j) w_i w_j C(difference of i and j).
+    3. Outside the box, a plain relaxation holds for all c with one component beyond a limit."""
+    side = proof["left_side"]
+    frame = _Frame(setup, preserved, keep_out, side)
+    count, size = frame.count, 2 * frame.count
+    w = _translation(proof, frame.nx, count)
+    scales = _scales(proof, count)
+    first, last = int(proof["first_column"]), int(proof["last_column"])
+    if not 0 <= first < last <= frame.nx:
+        raise ProofError("invalid stretch")
+    frame.check_stretch(w, first, last, False)
+    frame.check_loads(w)
+    identity = _identity(proof, frame, side, w)
+    gain = identity.upper[:-1] - identity.lower[:-1]
+    own = gain[first]
+    below, passed = _of_unknown_force(identity, w, first, last)
+    slope = np.diff(w, axis=0)
+    unknown = 0.5 * (np.einsum("ci,cij->j", below, slope) + passed)
+    lines = frame.lines(first, last)
+
+    meshes: dict[tuple[int, bool], _Relaxed] = {}
+
+    def mesh(parts: Any, translated: bool) -> _Relaxed:
+        if not (isinstance(parts, int) and parts >= 1 and parts & (parts - 1) == 0):
+            raise ProofError("invalid coarsening")
+        if first % parts or last % parts or lines.stop % parts:
+            raise ProofError("a coarser mesh does not fit the stretch")
+        if (parts, translated) not in meshes:
+            meshes[parts, translated] = _Relaxed(frame, w if translated else np.zeros_like(w),
+                                                 scales, nu, False, parts)
+        return meshes[parts, translated]
+
+    motion = 0.0
+
+    def value(block: dict[str, Any], relaxed: _Relaxed, q: FArr, multiplier: FArr) -> float:
+        """All terms but the known one; ``multiplier`` belongs to the components of c."""
+        nonlocal motion
+        parts = block["coarsening"]
+        us = relaxed.displacements(block["load_cases"])
+        work, moved = frame.work(us, parts)
+        motion = max(motion, moved)
+        extra = np.zeros((relaxed.nx, 3 * count))
+        extra[lines.start // parts:lines.stop // parts] = (
+            multiplier @ relaxed.up * parts / (lines.stop - lines.start))
+        return (relaxed.constant(q) + work
+                - relaxed.material(us, q, extra, float(block["level"])))
+
+    forces, jumps, references, values = [], [], [], []
+    for point in proof["points"]:
+        c, t = (np.array(point[k], dtype=float) for k in ("force", "jump"))
+        if c.shape != (size,) or t.shape != (size,) or not np.isfinite([c, t]).all():
+            raise ProofError("invalid section force or multiplier")
+        parts = point["coarsening"]
+        relaxed = mesh(parts, True)
+        q = relaxed.reference(point["reference"])
+        if (np.abs((q[-1] - gain[::parts] + own - c)[relaxed.varies]).max(initial=0.0)
+                > 1e-7 * np.abs(q).max(initial=1e-300)):
+            raise ProofError("the reference field has wrong end values")
+        known = identity.total + float(unknown @ (own - c)) - 2 * float(t @ c)
+        values.append(known + value(point, relaxed, q, t))
+        forces.append(c)
+        jumps.append(t)
+        references.append((parts, q))
+
+    limits = {}
+    beyond = []
+    for block in proof["outside"]:
+        k, sign, limit = block["component"], block["side"], float(block["limit"])
+        t = np.array(block["jump"], dtype=float)
+        if not (k in range(size) and sign in (-1, 1) and t.shape == (1,) and np.isfinite(limit)):
+            raise ProofError("invalid limit of the section force")
+        if not t[0] <= 0:
+            raise ProofError("a multiplier outside the box has the wrong sign")
+        relaxed = mesh(block["coarsening"], False)
+        multiplier = np.zeros(size)
+        multiplier[k] = sign * t[0]
+        q = np.zeros((relaxed.ny + 1, relaxed.nx, size))
+        beyond.append(value(block, relaxed, q, multiplier) - 2 * float(t[0]) * sign * limit)
+        limits[k, sign] = limit
+    if len(limits) != 2 * size:
+        raise ProofError("the section force is not limited in every direction")
+    low, high = (np.array([limits[k, sign] for k in range(size)]) for sign in (-1, 1))
+    cells = [[int(i) for i in cell] for cell in proof["cells"]]
+    _check_cover(np.array(forces), cells, low, high)
+
+    bends: dict[tuple[int, int], float] = {}
+
+    def bend(i: int, j: int) -> float:
+        if (i, j) not in bends:
+            parts = min(references[i][0], references[j][0])
+            q = _finer_reference(*references[i], parts) - _finer_reference(*references[j], parts)
+            bends[i, j] = bends[j, i] = (mesh(parts, True).constant(q)
+                                         - 2 * float((jumps[i] - jumps[j])
+                                                     @ (forces[i] - forces[j])))
+        return bends[i, j]
+
+    lowest = [_simplex_minimum(np.array([values[i] for i in cell]),
+                               np.array([[bend(i, j) if i != j else 0.0 for j in cell]
+                                         for i in cell])) for cell in cells]
+    return min(*lowest, *beyond), motion
+
+
+def _finer_reference(have: int, q: FArr, parts: int) -> FArr:
+    """The same field, linear along every line, on a mesh with smaller elements."""
+    factor = have // parts
+    if factor == 1:
+        return q
+    t = np.arange(factor)[None, :, None, None] / factor
+    rows = (q[:-1, None] * (1 - t) + q[1:, None] * t).reshape(-1, *q.shape[1:])
+    return np.repeat(np.concatenate([rows, q[-1:]]), factor, axis=1)
+
+
+def _check_cover(points: FArr, cells: list[list[int]], low: FArr, high: FArr) -> None:
+    """The simplices must cover the box. It is enough that they are not flat and that every
+    face either lies on the border of the box or belongs to exactly two simplices, on opposite
+    sides: then the number of simplices around a point is the same all over the box."""
+    n = low.size
+    if not (cells and (low < high).all()):
+        raise ProofError("the box of section forces is empty")
+    if np.any(points < low) or np.any(points > high):
+        raise ProofError("a section force lies outside the box")
+    x = (points - low) / (high - low)
+    faces: dict[tuple[int, ...], list[int]] = {}
+    for cell in cells:
+        if len(set(cell)) != n + 1 or min(cell) < 0 or max(cell) >= len(points):
+            raise ProofError("invalid cell of section forces")
+        if abs(np.linalg.det(x[cell[1:]] - x[cell[0]])) < 1e-9:
+            raise ProofError("a cell of section forces is flat")
+        for k in range(n + 1):
+            face = tuple(sorted(cell[:k] + cell[k + 1:]))
+            faces.setdefault(face, []).append(cell[k])
+    for face, tips in faces.items():
+        corners = points[list(face)]
+        if len(tips) == 1:
+            if not any((corners[:, k] == limit[k]).all() for k in range(n)
+                       for limit in (low, high)):
+                raise ProofError("the cells of section forces leave a hole")
+            continue
+        base = x[face[0]]
+        sides = [np.linalg.det(np.array([*(x[list(face[1:])] - base), x[tip] - base]))
+                 for tip in tips]
+        if len(tips) != 2 or not sides[0] * sides[1] < 0:
+            raise ProofError("the cells of section forces overlap")
+
+
+def _simplex_minimum(b: FArr, d: FArr) -> float:
+    """A lower bound, sharp to 1e-9, for b w - 1/2 w^T d w over all weights w >= 0 with sum 1.
+    The simplex of weights is halved until the quadratic term, estimated by its largest entry,
+    can no longer take the value below the lowest one found."""
+    todo = [np.eye(b.size)]
+    best = float(b.min())            # reached at the corners
+    slack = 1e-9 * float(np.abs(b).max())
+    while todo:
+        corners = todo.pop()
+        inner = corners @ d @ corners.T
+        f = corners @ b - 0.5 * np.diag(inner)
+        # on this part: f(sum v_i p_i) = sum v_i f_i - sum_(i<j) v_i v_j D_ij with
+        # D_ij = -1/2 (p_i - p_j)^T d (p_i - p_j)
+        bend = inner - 0.5 * np.add.outer(np.diag(inner), np.diag(inner))
+        best = min(best, float(f.min()))
+        pairs = np.maximum(bend, 0.0)
+        # sum_(i<j) v_i v_j D_ij <= max D (1 - 1/m) / 2 for m corners
+        if float(f.min()) - pairs.max() * (1 - 1 / b.size) / 2 >= best - slack:
+            continue
+        i, j = np.unravel_index(int(np.argmax(pairs)), pairs.shape)
+        middle = (corners[i] + corners[j]) / 2
+        for k in (i, j):
+            part = corners.copy()
+            part[k] = middle
+            todo.append(part)
+    return best - slack
 
 
 def _blocks(ny: int, nx: int) -> list[slice]:
@@ -509,13 +789,17 @@ def _blocks(ny: int, nx: int) -> list[slice]:
     return [slice(j, min(j + size, ny)) for j in range(0, ny, size)]
 
 
+METHODS = {"translation": _lower,
+           "translation for every section force": _lower_for_every_force}
+
+
 def recompute(cert: dict[str, Any], solid: BArr, preserved: BArr, keep_out: BArr, nx: int,
               ny: int, h: float) -> dict[str, Any]:
     """Everything the shape-independent proof claims, recomputed from its fields. They may live
     on a mesh that divides every element of the design into ``refinement`` squared parts."""
     proof, setup, material = cert["shape_bounds"], cert["setup"], cert["material"]
     parts = proof["refinement"]
-    if parts not in (1, 2, 4) or proof["method"] != "translation":
+    if parts not in (1, 2, 4) or proof["method"] not in METHODS:
         raise ProofError("unknown proof method or refinement")
     solid, preserved, keep_out = (
         np.repeat(np.repeat(m.reshape(ny, nx), parts, axis=0), parts, axis=1)
@@ -523,7 +807,7 @@ def recompute(cert: dict[str, Any], solid: BArr, preserved: BArr, keep_out: BArr
     nx, ny, h = parts * nx, parts * ny, h / parts
     nu = float(material["poissons_ratio"])
     scale = float(material["youngs_modulus_MPa"]) * float(setup["envelope"]["thickness_mm"])
-    if not len(proof["load_cases"]) == len(proof["airy"]) == len(setup["load_cases"]):
+    if len(proof["airy"]) != len(setup["load_cases"]):
         raise ProofError("load cases of the proof and the setup differ")
     held = _supports(setup, nx, ny, h)
     gauss, gw = np.polynomial.legendre.leggauss(5)
@@ -542,6 +826,6 @@ def recompute(cert: dict[str, Any], solid: BArr, preserved: BArr, keep_out: BArr
             energy = sxx**2 + syy**2 - 2 * nu * sxx * syy + 2 * (1 + nu) * sxy**2
             upper += float(case["weight"]) * float(np.sum(energy[solid[rows]] * area))
         violation = max(violation, worst / largest if largest > 0 else 0.0)
-    lower, support_motion = _lower(proof, setup, preserved, keep_out, nu)
+    lower, support_motion = METHODS[proof["method"]](proof, setup, preserved, keep_out, nu)
     return {"upper": upper / scale, "lower": lower / scale, "violation": violation,
             "support_motion": support_motion}

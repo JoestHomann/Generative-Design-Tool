@@ -80,6 +80,12 @@ unit elements, E t = 1; H is the height of the envelope.
    With statically determinate rollers only entries within one case are used: along a roller
    the normal reactions of two cases are both unknown.
 
+9. Known section force (ADR 0008). For a fixed value of the force c that the stretch passes on,
+   p is known at both ends of every line of both ramps, so steps 3 to 5 apply with H / 2 pi.
+   The condition on c enters with a multiplier t (a jump of the displacements): e gains a
+   constant in the first ramp and the bound the term -2 t c. A condition on some components
+   N c only works in the same way. section_force.py combines such bounds to one for every c.
+
 w is a supremum of functions affine in position on each element (strain(u) and e are affine,
 R depends linearly on x), hence convex there, and the trapezoid rule never underestimates its
 positive part. Every choice of the translation, D, q and u gives a valid bound.
@@ -187,7 +193,8 @@ class Stretch:
     first: int
     last: int
     free_end: bool      # p is known at both ends of each line: the stretch reaches a free side,
-    rollers: bool = False   # or all supports are statically determinate rollers
+    rollers: bool = False   # or all supports are statically determinate rollers,
+    passes: bool = False    # or it lies between supports and the force it passes on is given
 
     def scaled(self, factor: int) -> Stretch:
         return replace(self, first=self.first * factor, last=self.last * factor)
@@ -308,7 +315,8 @@ class Equations:
         self.pattern: tuple[Any, ...] | None = None
 
     def solve(self, stiffness: FloatArray, density: FloatArray, rhs: FloatArray) -> FloatArray:
-        """``stiffness`` is (nx, values, 8 K, 8 K), ``density`` (ny, nx, values)."""
+        """``stiffness`` is (nx, values, 8 K, 8 K), ``density`` (ny, nx, values), ``rhs`` one
+        load per column."""
         i, j = np.triu_indices(self.dofs.shape[1])
         solid = density.any(axis=2).ravel()
         if self.pattern is None or not np.array_equal(self.pattern[0], solid):
@@ -329,8 +337,8 @@ class Equations:
         entry = np.einsum("rcp,cpk->rck", density, stiffness[:, :, i, j]).reshape(-1, i.size)
         data = np.bincount(slot, weights=entry[solid].ravel()[keep], minlength=indices.size)
         upper = sp.csr_matrix((data, indices, indptr), shape=(free.size, free.size))
-        u = np.zeros(self.n)
-        u[free] = solver.solve(upper, rhs[free][:, None]).ravel()
+        u = np.zeros(rhs.shape)
+        u[free] = solver.solve(upper, rhs[free]).reshape(free.size, -1)
         return u
 
 
@@ -381,10 +389,10 @@ class _Cases:
     def materials(self, fade: Fade) -> _Materials | None:
         return _materials(self.nx, self.ny, self.nu, self.importance, fade, self.stretch)
 
-    def prestrain(self, fade: Fade, m: _Materials, rows: slice
+    def prestrain(self, fade: Fade, m: _Materials, rows: slice, jump: bool = True
                   ) -> tuple[FloatArray, FloatArray, float]:
-        """e at the lower and upper border of the elements in ``rows``, and their share of the
-        constant without K. Subtracting q(H) / 2 changes nothing if q has the right end value."""
+        """e at the lower and upper border of the elements in ``rows`` (without the part of
+        step 9 if not ``jump``), and their share of the constant without K. Subtracting q(H) / 2 changes nothing if q has the right end value."""
         q = self.reference[rows.start:rows.stop + 1]
         lo, hi, rise = q[:-1], q[1:], np.diff(q, axis=0)
         middle = self.reference[-1] / 2
@@ -395,13 +403,16 @@ class _Cases:
                          - np.einsum("rci,cij,rcj->", rise, m.strength, rise, optimize=True))
         if not self.stretch.free_end:
             extra = np.einsum("caj,cj->ca", turn, self.loads.below) / 2
-            passed = np.einsum("cij,cj->i", antisymmetric(self.loads.middle(fade), self.count),
-                               self.loads.above)
-            first = self.stretch.first
-            inside = np.flatnonzero(self.loads.blocked[first:self.stretch.last])
-            count = int(inside[0]) if inside.size else self.stretch.last - first
-            extra[first:first + count] -= passed @ self.up / (4 * count)
+            above = np.einsum("cij,cj->i", antisymmetric(self.loads.middle(fade), self.count),
+                              self.loads.above)
+            lines = self.loads.lines(self.stretch)
+            extra[lines] -= above @ self.up / (4 * (lines.stop - lines.start))
             lower, upper = lower + extra, upper + extra
+        passed = self.loads.passed
+        if passed is not None and jump:
+            lines, extra = passed.lines, passed.strains(self.up) @ passed.jump
+            lower[:, lines] += extra
+            upper[:, lines] += extra
         return lower, upper, constant
 
     def prepare(self, fade: Fade, solve: bool = True) -> bool:
@@ -410,7 +421,8 @@ class _Cases:
         if m is None:
             return False
         self.fade, self.m = fade, m
-        self.lower, self.upper, self.constant = self.prestrain(fade, m, slice(0, self.ny))
+        self.lower, self.upper, self.constant = self.prestrain(fade, m, slice(0, self.ny),
+                                                               jump=not solve)
         if not solve:
             return True
         # stiffness, load and self energy per density value (last but two axes: density values)
@@ -429,16 +441,60 @@ class _Cases:
             self.ke[:, at] += share * np.einsum("ka,cki,ib->cab", b, c, b, optimize=True)
             self.load[:, :, at] += share * ce @ b
             self.self_energy[:, :, at] += share * np.sum(e * ce, axis=-1)
+        if self.loads.passed is not None:
+            self._prepare_jump(self.loads.passed, places)
         return True
+
+    def _prepare_jump(self, passed: Passed, places: list[Any]) -> None:
+        """The element terms per unit of the multipliers. Until here e was without its jump."""
+        strains, lines = passed.strains(self.up), passed.lines
+        count, n = self.load.shape[2], strains.shape[1]
+        self.own = self.lower, self.upper, self.load, self.self_energy
+        self.jump_load = np.zeros((self.nx, count, 8 * self.count, n))
+        self.jump_energy = np.zeros((self.nx, count, n, n))
+        self.mixed_energy = np.zeros((self.ny, self.nx, count, n))
+        for k, (x, y, c, w) in enumerate(places):
+            at, share = (k, 1.0) if self.points else (0, w)
+            stress = share * c[lines] @ strains
+            e = self.lower[:, lines] * (1 - y) + self.upper[:, lines] * y
+            self.jump_load[lines, at] += strain_matrix(x, y, self.count).T @ stress
+            self.jump_energy[lines, at] += strains.T @ stress
+            self.mixed_energy[:, lines, at] += np.einsum("rci,cit->rct", e, stress)
+
+    def _solve_jump(self, passed: Passed, weighted: FloatArray, us: FloatArray) -> FloatArray:
+        """Combines the solutions without a jump and for unit jumps so that the relaxed part
+        passes on the required force, and adds the jump to the element terms."""
+        ue = us[self.equations.dofs].reshape(self.ny, self.nx, -1, us.shape[1])
+        force = np.einsum("rcp,cpit,rcik->tk", weighted, self.jump_load, ue, optimize=True)
+        own = force[:, 0] - np.einsum("rcp,rcpt->t", weighted, self.mixed_energy)
+        slope = np.einsum("rcp,cpst->st", weighted, self.jump_energy) - force[:, 1:]
+        t = passed.jump = np.linalg.solve(slope, own - passed.values)
+        lower, upper, load, energy = self.own
+        extra = np.zeros((self.nx, lower.shape[2]))
+        extra[passed.lines] = passed.strains(self.up) @ t
+        self.lower, self.upper = lower + extra, upper + extra
+        self.load = load + self.jump_load @ t
+        self.self_energy = (energy + 2 * self.mixed_energy @ t
+                            + np.einsum("s,cpst,t->cp", t, self.jump_energy, t))
+        out: FloatArray = us @ np.r_[1.0, t]
+        return out
 
     def solve(self, density: FloatArray) -> FloatArray:
         """Displacements for densities of shape (ny, nx, values); the energy per value."""
         weighted = density * self.weights
         dofs = self.equations.dofs.reshape(self.ny, self.nx, -1)
-        rhs = self.force + np.bincount(
-            dofs.ravel(), weights=np.einsum("rcp,rcpi->rci", weighted, self.load).ravel(),
-            minlength=self.force.size)
-        self.u = self.equations.solve(self.ke, weighted, rhs)
+
+        def assembled(f: FloatArray) -> FloatArray:
+            return np.bincount(dofs.ravel(), weights=f.ravel(), minlength=self.force.size)
+
+        passed = self.loads.passed
+        own = self.load if passed is None else self.own[2]
+        rhs = [self.force + assembled(np.einsum("rcp,rcpi->rci", weighted, own))]
+        if passed is not None:
+            rhs += [assembled(np.einsum("rcp,cpi->rci", weighted, self.jump_load[..., k]))
+                    for k in range(passed.jump.size)]
+        us = self.equations.solve(self.ke, weighted, np.stack(rhs, axis=1))
+        self.u = us[:, 0] if passed is None else self._solve_jump(passed, weighted, us)
         ue = self.u[dofs]
         energy: FloatArray = (np.einsum("rci,cpij,rcj->rcp", ue, self.ke, ue, optimize=True)
                               - 2 * np.einsum("rci,rcpi->rcp", ue, self.load) + self.self_energy)
@@ -473,6 +529,22 @@ class _Cases:
 
 
 @dataclass
+class Passed:
+    """The condition N c = values on the force c that a stretch between supports passes on, and
+    its multiplier (step 9)."""
+
+    lines: slice             # columns of the first ramp and up to the first load
+    directions: FloatArray   # N (conditions, 2 K)
+    values: FloatArray
+    jump: FloatArray         # t
+
+    def strains(self, up: FloatArray) -> FloatArray:
+        """Contribution to e in every column of ``lines``, per unit of each multiplier."""
+        out: FloatArray = up.T @ self.directions.T / (self.lines.stop - self.lines.start)
+        return out
+
+
+@dataclass
 class Loads:
     """What the boundary contributes, per column (steps 2, 6, 7 and 8)."""
 
@@ -483,6 +555,25 @@ class Loads:
     end: FloatArray              # P(H) - P(0), likewise
     below: FloatArray            # P(0), if P(H) is not known, else zero
     above: FloatArray            # increment of P along the upper side, likewise
+    passed: Passed | None = None
+
+    def lines(self, stretch: Stretch) -> slice:
+        """The columns of the stretch before its first load: all pass on the same force."""
+        inside = np.flatnonzero(self.blocked[stretch.first:stretch.last])
+        count = int(inside[0]) if inside.size else stretch.last - stretch.first
+        return slice(stretch.first, stretch.first + count)
+
+    def with_force(self, stretch: Stretch, force: FloatArray) -> Loads:
+        """For a stretch between supports that passes on the force c = ``force``."""
+        first, last = stretch.first, stretch.last
+        above = self.above[first:last]
+        end = np.zeros_like(self.end)
+        end[first:last] = force + np.cumsum(above, axis=0) - above - self.below[first:last]
+        nothing = np.zeros_like(end)
+        return Loads(self.blocked, self.swept - np.einsum("i,cj->cij", force, self.above),
+                     self.sides, self.below, end, nothing, nothing,
+                     Passed(self.lines(stretch), np.eye(force.size), force,
+                            np.zeros(force.size)))
 
     @staticmethod
     def middle(fade: Fade) -> FloatArray:
@@ -493,10 +584,11 @@ class Loads:
         """K for a translation."""
         cases = self.end.shape[1] // 2
         slope = antisymmetric(np.diff(fade.entries, axis=0), cases)
+        jump = 0.0 if self.passed is None else 2 * float(self.passed.jump @ self.passed.values)
         return 0.5 * float(
             np.sum(antisymmetric(self.middle(fade), cases) * self.swept)
             - np.einsum("ci,cij,cj->", self.start, slope, self.end)
-            + np.sum(antisymmetric(fade.entries[[0, -1]], cases) * self.sides))
+            + np.sum(antisymmetric(fade.entries[[0, -1]], cases) * self.sides)) - jump
 
 
 @dataclass
@@ -552,13 +644,13 @@ class Relaxation:
         fine[::2], fine[1::2] = q, (q[:-1] + q[1:]) / 2
         self.cases.reference = fine
 
-    def polish(self, fade: Fade) -> FadedBound | None:
+    def polish(self, fade: Fade, rounds: int = POLISH_ROUNDS) -> FadedBound | None:
         """The bound after ``start_from``. The relaxation is only improved while that helps the
         bound: with one density per element, a converged solution has checkerboards, which
         make the bound worse."""
         self.iterations, self.tolerance = POLISH_ITERATIONS, ASCENT_TOLERANCE
         self.step = 1.0
-        best = self.evaluate(fade, POLISH_ROUNDS, patience=2)
+        best = self.evaluate(fade, rounds, patience=2)
         self.iterations, self.tolerance = ITERATIONS, TOLERANCE
         return best
 
@@ -574,7 +666,8 @@ class Relaxation:
         best: FadedBound | None = None
         density = self.density
         base = target = cases.reference
-        solved = np.zeros(0)
+        solved, passed = np.zeros(0), cases.loads.passed
+        jump = np.zeros(0)
         failures = 0
         for _ in range(updates):
             if not cases.prepare(fade):
@@ -586,12 +679,15 @@ class Relaxation:
             if best is None or bound.value > best.value:
                 best, self.density = bound, density
                 solved, base, target = cases.u, cases.reference, cases.field(density)
+                jump = passed.jump if passed is not None else jump
             else:
                 self.step /= 2
             cases.reference = base + self.step * (target - base)
             if failures == patience:
                 break
         cases.reference, cases.u = base, solved
+        if passed is not None:
+            passed.jump = jump
         return best
 
     def _optimize(self, density: FloatArray | None) -> FloatArray:
@@ -653,7 +749,7 @@ class Relaxation:
         room = int(inside[0]) if inside.size else s.last - s.first
         far_room = s.last - s.first - 1 - int(inside[-1]) if inside.size else s.last - s.first
         first = min(round(ramp), room)
-        if s.free_end:
+        if s.free_end and not s.passes:
             return None if first < 2 else np.clip((x - s.first) / first, 0.0, 1.0)
         far = min(round(ramp), far_room)
         if first + far > s.last - s.first:
@@ -696,7 +792,8 @@ class Relaxation:
         nothing = Fade(np.zeros((self.problem.nx + 1, len(pairs(count)))), np.ones(2 * count))
         plain = self.evaluate(nothing, 1)
         best = (plain.value if plain else -np.inf, nothing)
-        if (self.stretch.rollers or not self.stretch.free_end) and self.density is not None:
+        if (self.stretch.rollers or self.stretch.passes or not self.stretch.free_end) \
+                and self.density is not None:
             cases.initial = cases.field(self.density)  # of the plain relaxation
         if self.stretch.rollers:
             constant = self.fade(np.array(start), 0.0, ALPHAS[0])

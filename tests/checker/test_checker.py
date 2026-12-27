@@ -303,15 +303,47 @@ def test_tampered_faded_proof_fails(shape_certificates: dict[str, dict[str, Any]
         report.summary()
 
 
+def point(field: str, change: Callable[[np.ndarray], None], k: int = 1
+          ) -> Callable[[dict[str, Any]], None]:
+    """Changes a field of one of the proofs for a given section force."""
+    def apply(c: dict[str, Any]) -> None:
+        block = c["shape_bounds"]["points"][k]
+        edit_field(field, change)({"shape_bounds": block})
+    return apply
+
+
+def drop_cell(c: dict[str, Any]) -> None:
+    c["shape_bounds"]["cells"].pop()
+
+
+def repeat_cell(c: dict[str, Any]) -> None:
+    c["shape_bounds"]["cells"].append(c["shape_bounds"]["cells"][0])
+
+
+def shrink_box(c: dict[str, Any]) -> None:
+    """The points still cover the box that is left, but the proof beyond the limit is weaker."""
+    c["shape_bounds"]["outside"][0]["limit"] *= 0.9
+
+
 BRIDGE_TAMPERING = {
-    "claimed to have a free end": lambda c: c["shape_bounds"].__setitem__("free_end", True),
     "stretch covers a support": lambda c: c["shape_bounds"].__setitem__("last_column", 57),
     "second ramp dropped": edit_field("translation",
                                       lambda x: x.__setitem__(slice(40, None), x[30])),
     "lower bound raised": scale(["shape_bounds", "lower_bound_Nmm"], 1.005),
     "sideways load changed": lambda c: c["setup"]["load_cases"][0]["loads"][0].__setitem__(
         "fx_N", 100.0),
-    "reference moved": edit_field("reference", move_supports),
+    "reference moved": point("reference", move_supports),
+    "supports moved": point("displacement", move_supports),
+    "force of a point changed": lambda c: c["shape_bounds"]["points"][0]["force"].__setitem__(
+        0, c["shape_bounds"]["points"][0]["force"][0] + 1.0),
+    "multiplier of a point changed": lambda c: c["shape_bounds"]["points"][0]["jump"].__setitem__(
+        0, c["shape_bounds"]["points"][0]["jump"][0] + 1e4),
+    "cell missing": drop_cell,
+    "cell twice": repeat_cell,
+    "limit missing": lambda c: c["shape_bounds"]["outside"].pop(),
+    "limit moved": shrink_box,
+    "limit for the wrong side": lambda c: c["shape_bounds"]["outside"][0]["jump"].__setitem__(
+        0, 5.0),
 }
 
 
@@ -332,7 +364,7 @@ def test_bridge_certificates_pass(bridge_certificates: dict[str, dict[str, Any]]
 def test_tampered_bridge_proof_fails(bridge_certificates: dict[str, dict[str, Any]],
                                      tamper: str) -> None:
     cert = copy.deepcopy(bridge_certificates["end and pad"])
-    assert not cert["shape_bounds"]["free_end"]
+    assert cert["shape_bounds"]["method"] == "translation for every section force"
     BRIDGE_TAMPERING[tamper](cert)
     report = gdt_check.check(cert)
     assert any(not c.passed and c.name.startswith("shape proof") for c in report.checks), \

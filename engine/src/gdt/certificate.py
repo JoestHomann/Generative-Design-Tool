@@ -11,8 +11,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._version import __version__ as _version
-from . import (bounds, events, faded_bound, fem, linsolve, members, setup, shape_bounds,
-               topology)
+from . import (bounds, events, faded_bound, fem, linsolve, members, section_force, setup,
+               shape_bounds, topology)
 from .binarize import Binary
 from .optimizer import OptimizerResult
 from .setup import Problem
@@ -182,6 +182,26 @@ def _faded_fields(bound: faded_bound.FadedBound, names: list[str]) -> dict[str, 
                            for name, u in zip(names, bound.displacements)]}
 
 
+def _force_fields(bound: section_force.ForceBound, names: list[str], columns: int
+                  ) -> dict[str, Any]:
+    """The proof for every section force: one block of fields per point and per limit."""
+    def block(f: section_force.Fields) -> dict[str, Any]:
+        return {"coarsening": columns // f.columns, "jump": f.condition.jump.tolist(),
+                "level": f.level, "reference": encode_compressed(f.reference),
+                "load_cases": [{"name": name, "displacement": encode_compressed(u)}
+                               for name, u in zip(names, f.displacements)]}
+    return {"method": "translation for every section force", "left_side": bound.stretch.side,
+            "frame": "mirrored or transposed so that the side named above is on the left",
+            "first_column": bound.stretch.first, "last_column": bound.stretch.last,
+            "translation": encode_compressed(bound.fade.entries),
+            "scales": bound.fade.scales.tolist(),
+            "points": [{"force": f.condition.values.tolist(), **block(f)} for f in bound.points],
+            "cells": bound.cells,
+            "outside": [{"component": k, "side": side,
+                         "limit": side * float(f.condition.values[0]), **block(f)}
+                        for k, side, f in bound.outside]}
+
+
 def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]:
     """The mesh-independent proof (see shape_bounds.py) with the fields that establish it."""
     if topology.corner_contacts(design, problem.nx, problem.ny).any():
@@ -212,7 +232,15 @@ def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]
     low = shape_bounds.best_bound(problem, cases, nus, halvings)
     if low is None:
         return {"status": "no bound established", "reason": "no lower bound found"}
-    low.displacements = [_rounded(u) for u in low.displacements]
+    names = [lc.name for lc in problem.load_cases]
+    if isinstance(low, section_force.ForceBound):
+        for f in [*low.points, *(f for _, _, f in low.outside)]:
+            f.displacements = [_rounded(u) for u in f.displacements]
+        fields = _force_fields(low, names, fine.nx if low.stretch.side in ("left", "right")
+                               else fine.ny)
+    else:
+        low.displacements = [_rounded(u) for u in low.displacements]
+        fields = _faded_fields(low, names)
     lb = low.value / scale
     if not (np.isfinite(lb) and np.isfinite(ub) and lb > 0):
         return {"status": "no bound established", "reason": "no positive lower bound found"}
@@ -228,7 +256,7 @@ def _shape_bounds(problem: Problem, design: NDArray[np.bool_]) -> dict[str, Any]
                    "stretch_gap_max": STRETCH_GAP, "stretch_met": bool(gap <= STRETCH_GAP)},
         "encoding": ENCODING,
         "refinement": 2 ** halvings,
-        **_faded_fields(low, [lc.name for lc in problem.load_cases]),
+        **fields,
         "airy": encoded,
         "statement": (f"No shape of any kind inside the envelope that respects the preserved and "
                       f"keep-out regions and uses at most {100 * problem.budget:g} % of the "

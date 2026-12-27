@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import gdt
-from gdt import faded_bound, materials, setup as problem_setup
+from gdt import faded_bound, materials, section_force, setup as problem_setup
 from gdt import shape_bounds as sb
 from setups import (bridge, cantilever, clamped_panel_on, clamped_shear_panel, rolling_beam,
                     tension_bar)
@@ -138,8 +138,8 @@ LAYOUTS = ["pads", "ends", "end and pad"]
 def test_translation_between_supports_beats_the_plain_bound(kind: str) -> None:
     b = shape_bounds(bridge(kind, budget=0.4))
     assert b["status"] == "certified"
-    assert not b["free_end"]
-    assert b["lower_bound_Nmm"] > 1.003 * b["untranslated_bound_on_a_coarse_mesh_Nmm"]
+    assert b["method"] == "translation for every section force"
+    assert b["lower_bound_Nmm"] > 1.01 * b["untranslated_bound_on_a_coarse_mesh_Nmm"]
 
 
 @pytest.mark.parametrize("kind", LAYOUTS)
@@ -161,6 +161,59 @@ def test_translation_between_supports_is_nearly_exact_for_a_solid_part(kind: str
     moved = relaxation.evaluate(fade, 1)
     assert moved is not None
     assert 0.985 * plain.value < moved.value < 1.001 * plain.value
+
+
+@pytest.mark.parametrize("kind", LAYOUTS)
+def test_bound_for_a_given_section_force_is_nearly_exact_for_a_solid_part(kind: str) -> None:
+    """At the force the solid part really passes on, its own value must come out. Any other
+    force costs energy."""
+    problem = replace(problem_setup.parse(bridge(kind, budget=1.0),
+                                          materials.load_library(None)), thickness=1.0)
+    held = [(e.a, e.b) for e in sb.boundary(problem)[0] if e.fix]
+    between = next(s for s in faded_bound.stretches(problem, held) if not s.free_end)
+    unknown = sb._faded_relaxation(problem, between)
+    plain = unknown.evaluate(uncoupled(np.zeros(problem.nx + 1), 1.0), 1)
+    assert plain is not None and unknown.density is not None
+    field = unknown.cases.field(unknown.density)
+    force = field[-1, between.first]
+    given = replace(between, free_end=True, passes=True)
+    values = []
+    for other in (np.zeros(2), np.array([80.0, 0.0]), np.array([0.0, -300.0])):
+        relaxation = sb._faded_relaxation(problem, given, force + other)
+        end = relaxation.cases.loads.end
+        relaxation.cases.reference = section_force._with_end(field, end)
+        fade = relaxation.fade(np.array([0.3]), 20, 0.7)
+        assert fade is not None
+        bound = relaxation.evaluate(fade, 3)
+        assert bound is not None
+        values.append(bound.value)
+    assert 0.985 * plain.value < values[0] < 1.001 * plain.value
+    assert min(values[1:]) > 1.001 * values[0]
+
+
+def test_bound_for_every_section_force_stays_below_a_solid_part() -> None:
+    problem = problem_setup.parse(bridge("ends", budget=1.0), materials.load_library(None))
+    cases = sb.boundary(problem)
+    bound = sb.best_bound(problem, cases, [problem.material.poissons_ratio], 0)
+    framed = replace(problem, thickness=1.0)
+    solid = sb._faded_relaxation(framed, faded_bound.Stretch("left", 0, problem.nx, False))
+    true = solid.evaluate(uncoupled(np.zeros(problem.nx + 1), 1.0), 1)
+    assert bound is not None and true is not None
+    assert 0.98 * true.value < bound.value < 1.0005 * true.value
+
+
+def test_lowest_value_between_points() -> None:
+    rng = np.random.default_rng(3)
+    for n in (2, 3, 4):
+        weights = rng.dirichlet(np.ones(n), 20_000)
+        for _ in range(20):
+            values, bends = rng.uniform(1.0, 1.3, n), rng.uniform(-0.2, 1.5, (n, n))
+            bends = np.triu(bends, 1) + np.triu(bends, 1).T
+            sampled = weights @ values - 0.5 * np.einsum("ki,ij,kj->k", weights, bends, weights)
+            value, at = section_force.lowest(values, bends)
+            assert at.min() >= 0 and at.sum() == pytest.approx(1.0)
+            assert value == pytest.approx(at @ values - 0.5 * at @ bends @ at)
+            assert sampled.min() - 0.02 < value <= sampled.min() + 1e-12
 
 
 def test_open_curve_encloses_at_most_a_semicircle() -> None:
