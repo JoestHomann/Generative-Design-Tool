@@ -36,6 +36,7 @@ class Material:
     allowables: Allowables | None
     sources: dict[str, Any] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    weld_beta: float | None = None  # correlation factor of fillet welds, EN 1993-1-8
 
 
 class MaterialError(ValueError):
@@ -61,7 +62,8 @@ def resolve(spec: dict[str, Any], library: dict[str, Any]) -> Material:
         raise MaterialError(f"material: unknown id '{mid}'. Known ids: {', '.join(sorted(entries))}")
     m = entries[mid]
     allowables, warnings = _pick_allowables(m, spec.get("allowable"))
-    used_sources = {m[k]["source"] for k in ("density", "youngs_modulus", "poissons_ratio")}
+    used_sources = {m[k]["source"] for k in ("density", "youngs_modulus", "poissons_ratio",
+                                             "fillet_weld") if m.get(k)}
     sources = {s: library["sources"][s] for s in sorted(used_sources) if s in library["sources"]}
     return Material(
         id=m["id"], name=m["name"],
@@ -69,6 +71,7 @@ def resolve(spec: dict[str, Any], library: dict[str, Any]) -> Material:
         poissons_ratio=float(m["poissons_ratio"]["value"]),
         density_kg_m3=float(m["density"]["value"]),
         allowables=allowables, sources=sources, warnings=tuple(warnings),
+        weld_beta=m["fillet_weld"]["beta_w"] if m.get("fillet_weld") else None,
     )
 
 
@@ -112,6 +115,12 @@ def _pick_allowables(m: dict[str, Any], override: dict[str, Any] | None
         warn = ["Allowables from MIL-HDBK-5J (superseded by MMPDS; not valid for certification)."]
         return Allowables(float(e["Fty_min_MPa"]), float(e["Ftu_min_MPa"]), e["basis"], desc,
                           True), warn
+    minimum = m.get("strength_minimum")
+    if minimum:
+        lo, hi = minimum["thickness_mm"]
+        return Allowables(float(minimum["ReH_MPa"]), float(minimum["Rm_MPa"]), "specified minimum",
+                          f"{minimum['source']}, thickness {lo:g} to {hi:g} mm", False), [
+            f"{m['name']}: strengths are the minimum values of the delivery standard."]
     typical = m.get("strength_typical") or []
     if typical:
         y = min(float(t["Rp02_MPa"]) for t in typical)

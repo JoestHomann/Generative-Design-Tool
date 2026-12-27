@@ -86,9 +86,12 @@ class RunPanel(QWidget):
         self.detail.setWordWrap(True)
         self.mesh, self.iteration, self.elapsed = QLabel("–"), QLabel("–"), QLabel("–")
         self.plot = CompliancePlot()
-        form = QFormLayout()
+        self.ruled_out = QLabel("–")
+        self.form = form = QFormLayout()
         form.addRow(self.tr("Mesh"), self.mesh)
-        form.addRow(self.tr("Iteration"), self.iteration)
+        self.count_label = QLabel(self.tr("Iteration"))
+        form.addRow(self.count_label, self.iteration)
+        form.addRow(self.tr("No part below"), self.ruled_out)
         form.addRow(self.tr("Time"), self.elapsed)
         self.stop_button = QPushButton(self.tr("Stop and certify"))
         self.stop_button.setToolTip(self.tr("Ends the search and proves how good the best part "
@@ -109,7 +112,17 @@ class RunPanel(QWidget):
         self._tick.setInterval(500)
         self._tick.timeout.connect(self._show_time)
         self._last_mesh: tuple[int, int] | None = None
+        self.fabrication = False
+        self._show_rows()
         self.idle()
+
+    def _show_rows(self) -> None:
+        for widget in (self.mesh, self.form.labelForField(self.mesh), self.plot):
+            widget.setVisible(not self.fabrication)
+        for widget in (self.ruled_out, self.form.labelForField(self.ruled_out)):
+            widget.setVisible(self.fabrication)
+        self.count_label.setText(self.tr("Tested") if self.fabrication else self.tr("Iteration"))
+
 
     def idle(self, title: str = "", detail: str = "") -> None:
         self._tick.stop()
@@ -118,10 +131,12 @@ class RunPanel(QWidget):
         self.stop_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
 
-    def begin(self) -> None:
+    def begin(self, fabrication: bool = False) -> None:
+        self.fabrication = fabrication
+        self._show_rows()
         self.plot.clear()
         self._last_mesh = None
-        for label in (self.mesh, self.iteration):
+        for label in (self.mesh, self.iteration, self.ruled_out):
             label.setText("–")
         self.phase.setText(self.tr("Starting"))
         self.detail.setText("")
@@ -148,15 +163,24 @@ class RunPanel(QWidget):
             "stress check": (self.tr("Checking stresses"), ""),
             "proof against every shape": (self.tr("Proving, step 2 of 2"), self.tr(
                 "The best possible stiffness of any shape is bounded. On fine meshes this takes "
-                "minutes."))}
+                "minutes.")),
+            "one-piece parts": (self.tr("Testing parts in one piece"), self.tr(
+                "From the cheapest up, until one is strong enough.")),
+            "welded strips": (self.tr("Searching welded frames"), self.tr(
+                "Good frames first, then the proof that none is much cheaper.")),
+            "finer mesh": (self.tr("Checking the part on a finer mesh"), "")}
         title, detail = texts.get(name, (name, ""))
         self.phase.setText(title)
         self.detail.setText(detail)
-        self.stop_button.setEnabled(name == "optimizing")
+        self.stop_button.setEnabled(name in ("optimizing", "one-piece parts",
+                                                 "welded strips"))
 
     def show_progress(self, iteration: int, compliance: float) -> None:
         self.iteration.setText(str(iteration))
-        self.plot.add(iteration, compliance)
+        if self.fabrication:
+            self.ruled_out.setText(f"{compliance:.2f} €")
+        else:
+            self.plot.add(iteration, compliance)
 
     def show_mesh(self, nx: int, ny: int) -> None:
         self.mesh.setText(self.tr("{nx} × {ny} elements").format(nx=nx, ny=ny))

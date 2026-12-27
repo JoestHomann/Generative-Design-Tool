@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "mode": "fabrication",
+  "envelope": {"width_mm": 400.0, "height_mm": 200.0, "max_depth_mm": 20.0},
+  "element_size_mm": 10.0,
+  "stock": ["s235-plate-5"],
+  "keep_out_regions": [
+    {"shape": "circle", "cx_mm": 200.0, "cy_mm": 100.0, "r_mm": 25.0}
+  ],
+  "supports": [
+    {"x_mm": 0.0, "y_mm": 0.0, "width_mm": 0.0, "height_mm": 200.0, "fix": "xy"}
+  ],
+  "load_cases": [
+    {"name": "down", "loads": [
+      {"type": "edge", "edge": "right", "from_mm": 80.0, "to_mm": 120.0, "fx_N": 0.0, "fy_N": -10000.0}
+    ]},
+    {"name": "outward", "loads": [
+      {"type": "edge", "edge": "right", "from_mm": 80.0, "to_mm": 120.0, "fx_N": 6000.0, "fy_N": 0.0}
+    ]}
+  ]
+}

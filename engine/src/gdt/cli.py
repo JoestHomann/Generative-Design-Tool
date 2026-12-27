@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+from typing import Any
 
-from . import api
-from .setup import SetupError
+from . import api, fabrication
+from .setup import SetupError, load
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,7 +25,10 @@ def main(argv: list[str] | None = None) -> int:
                   f"volume {volume:6.3f}  change {change:6.3f}", flush=True)
 
     try:
-        result = api.run(args.setup, args.out, material_library=args.materials,
+        raw = load(args.setup)
+        if raw.get("mode") == "fabrication":
+            return _fabricate(args, raw)
+        result = api.run(raw, args.out, material_library=args.materials,
                          progress=progress)
     except SetupError as err:
         print("The setup cannot be solved:", file=sys.stderr)
@@ -46,6 +50,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Status: {b['status']}")
     print(f"Results written to {args.out}")
     return 0 if b["status"] == "certified" else 1
+
+
+def _fabricate(args: argparse.Namespace, raw: dict[str, Any]) -> int:
+    def progress(tested: int, cost: float) -> None:
+        if not args.quiet:
+            print(f"searched {tested:5d}, no part below {cost:8.2f} EUR", flush=True)
+
+    cert = fabrication.run(raw, args.out, material_library=args.materials,
+                           progress=progress).certificate
+    proof = cert["proof"]
+    if proof["status"] == "certified":
+        part = cert["part"]
+        what = (f"{sum(s['layers'] for s in part['strips'])} welded strips of {part['stock']}"
+                if part["kind"] == "strips" else f"{part['layers']} x {part['stock']}")
+        print(f"{what}: {part['minutes']:.1f} min, "
+              f"{part['material_kg']:.2f} kg, {part['cost_EUR']:.2f} EUR")
+        print(f"Certified within the catalogue: gap {proof['gap_percent']:.2f} %")
+        if not cert["checks"]["finer_mesh"]["holds"]:
+            print("Warning: the part does not meet the requirements on a finer mesh.")
+    else:
+        print(proof["reason"])
+    print(f"Results written to {args.out}")
+    return 0 if proof["status"] == "certified" else 1
 
 
 if __name__ == "__main__":

@@ -109,7 +109,8 @@ class _Task(QObject):
 
 class EngineRun(_Task):
     phase = Signal(str)
-    progress = Signal(int, float)          # iteration, compliance
+    # iteration and compliance, or parts tested and the cost no part is below
+    progress = Signal(int, float)
     design = Signal(int, int, np.ndarray)  # nx, ny, grey values with the bottom row first
     done = Signal(Path)                    # folder with the results; the receiver owns it
 

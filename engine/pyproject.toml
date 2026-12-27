@@ -7,7 +7,7 @@ name = "gdt-engine"
 version = "0.1.0"
 description = "Generative Design Tool: 2D topology optimization engine with certified optimality gap"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26", "scipy>=1.11",
+dependencies = ["numpy>=1.26", "scipy>=1.11", "shapely>=2.0", "highspy>=1.8",
                 "pypardiso>=0.4.6; platform_machine == 'AMD64' or platform_machine == 'x86_64'"]
 
 [project.scripts]
@@ -15,3 +15,6 @@ gdt = "gdt.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"gdt.fabrication" = ["data/*.json"]

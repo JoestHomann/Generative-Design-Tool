@@ -23,3 +23,4 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `stress_field_refinement.py`, `lower_bound_refinement.py`, `refinement_settings.py` | Proof fields on finer meshes |
 | `member_sizes.py`, `finish_schedules.py` | Gap and true member widths for minimum sizes; ways to finish a design |
 | `pic.py` | Pictures of designs |
+| `strip_parts.py`, `sheet_parts.py` | Fabrication mode: cheapest part from 5 mm plate, welded from strips or cut in one piece |

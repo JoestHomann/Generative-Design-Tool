@@ -20,7 +20,7 @@ Leave out `-e app` if you only need the command line.
 gdt-app
 ```
 
-Draw the part under **Setup**, press **Run optimization**, and judge it under **Result**. `gdt-app examples/bracket.json` opens a setup directly. Setups and results are the same files as on the command line. What the app does and why: [`docs/specs/desktop-app.md`](docs/specs/desktop-app.md).
+Draw the part under **Setup**, press **Run optimization**, and judge it under **Result**. `gdt-app examples/bracket.json` opens a setup directly. Setups and results are the same files as on the command line. To build a part from plates you have, choose **Cheapest part from my plate** at the top right, tick your plates and enter your times. What the app does and why: [`docs/specs/desktop-app.md`](docs/specs/desktop-app.md).
 
 ## Command line
 
@@ -58,6 +58,34 @@ JSON, units mm / N / MPa. Origin bottom-left, y up. See [`examples/bracket.json`
 | `supports` | Rectangles (zero width/height for lines or points); `fix`: `x`, `y` or `xy`. Nodes that touch only keep-out space are not supported; a support entirely inside keep-out regions is an error |
 | `load_cases` | `name`, `weight`, `loads` (limit loads): `point` (`x_mm`, `y_mm`, `fx_N`, `fy_N`) or `edge` (`edge`, `from_mm`, `to_mm`, total `fx_N`, `fy_N`) |
 | `settings` | Optional: `max_iterations` (per mesh; large problems start on coarser meshes), `tolerance`, `factor_of_safety` (1.5), `fitting_factor` (1.15) |
+
+## Fabrication mode
+
+Instead of the stiffest shape for a given amount of material, this mode looks for the cheapest part, in material and labour, that can be cut from plate you have. `examples/plate_bracket.json` is a bracket from 5 mm steel plate:
+
+```
+gdt examples/plate_bracket.json --out runs/plate
+gdt-check runs/plate/certificate.json --materials data/materials.json
+```
+
+The app shows the same under **Cheapest part from my plate**. The report lists the pieces to cut, the work steps with minutes, the material, and the checks for strength and sideways buckling. The default times, hourly rate and plate prices are typical values for Germany, net of VAT; sources are in the specification. They leave out drawing and setup time per job. Set your own under `processes` and `weighting`.
+
+The gap means something different here: it compares the part with a stated catalogue of parts, not with every shape. The catalogue holds two kinds of parts, and the cheapest wins: parts cut in one piece, in one or more identical layers, and frames welded from straight strips. `examples/welded_frame.json` needs a frame, because its sheets are too small for one piece; its report adds a cutting list with numbered strips. Details: [`docs/specs/fabrication-mode.md`](docs/specs/fabrication-mode.md).
+
+`envelope`, regions, `supports`, `load_cases` as above, except:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version`, `mode` | `2`, `"fabrication"` |
+| `envelope` | `width_mm`, `height_mm`, `max_depth_mm` (all layers together) |
+| `element_size_mm` | Mesh for the strength and buckling checks |
+| `stock` | Names such as `"s235-plate-5"` (S235 and S355 in 3, 5, 8, 10 mm), or `{"id", "material", "form": "plate", "thickness_mm", "price_EUR_per_kg", "max_layers"?, "sheet_mm"?}` |
+| `processes` | Optional, per `cut`, `deburr`, `tack`, `weld`: `available`, `per_job_min`, `per_piece_min`, `per_unit_min` |
+| `weighting` | Optional: `labour_EUR_per_h` (65), `offcut_fraction` (0.15), `count_cut_outs` (false; true if cut-outs are scrap) |
+| `requirements` | Optional: `factor_of_safety` (1.5), `fitting_factor` (1.15), `max_deflection_mm` |
+| `catalogue` | Optional: `outline_step_mm` (a tenth of the height), `stations` (2 for straight edges, 3 for one bend per edge), `max_layers` (3), `min_web_mm` (twice the plate thickness), `max_analyses` (3000), `kinds` (`["one piece", "strips"]`), `strips` |
+| `catalogue.strips` | Optional: `columns` (5) and `rows` (3) of the grid of joints, `widths_mm` (2, 3, 4 and 6 elements), `gap` (0.02) and `max_nodes` (200), where the search stops |
+| `lateral_supports` | Optional rectangles with `hold`: `held` or `clamped`, against sideways movement. Without it, supports fixed in x and y count as clamped, rollers as held |
 
 ## Tests
 

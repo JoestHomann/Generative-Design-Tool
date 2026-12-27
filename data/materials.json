@@ -68,6 +68,20 @@
       "url": "https://www.eos.info/metal-solutions/data-sheets/aluminium/pds-eos-aluminium-alsi10mg-eos-m-290-30um",
       "accessed": "2026-10-31",
       "access": "Public web page"
+    },
+    "EN-10025-2": {
+      "citation": "EN 10025-2: Hot rolled products of structural steels, Part 2: Technical delivery conditions for non-alloy structural steels. Values as listed by Salzgitter Flachstahl.",
+      "url": "https://www.salzgitter-flachstahl.de/en/products/hot-rolled-products/steel-grades/non-alloy-structural-steels.html",
+      "accessed": "2026-12-27"
+    },
+    "EN-1993-1-1": {
+      "citation": "EN 1993-1-1:2005, 3.2.6 Design values of material coefficients (E = 210 000 N/mm2, Poisson's ratio 0.3)."
+    },
+    "steel-density": {
+      "citation": "Usual engineering value for carbon steel, 7850 kg/m^3 (EN 1991-1-1:2002, Table A.4 gives 77.0 to 78.5 kN/m^3)."
+    },
+    "EN-1993-1-8": {
+      "citation": "EN 1993-1-8:2005, 4.5.3.3 Simplified method for the design resistance of fillet welds, and Table 4.1 Correlation factor beta_w (S235: 0.8, S355: 0.9)."
     }
   },
   "materials": [
@@ -677,6 +691,80 @@
         }
       ],
       "allowables_note": "No handbook design allowables exist for AM AlSi10Mg in MIL-HDBK-5J. The stress check must use a project-defined knock-down on the typical values until qualified data exists."
+    },
+    {
+      "id": "s235jr",
+      "name": "Structural steel S235JR",
+      "family": "steel",
+      "designations": {
+        "EN": "1.0038"
+      },
+      "condition": "hot rolled",
+      "density": {
+        "value": 7850,
+        "source": "steel-density"
+      },
+      "youngs_modulus": {
+        "value": 210,
+        "source": "EN-1993-1-1",
+        "where": "3.2.6"
+      },
+      "poissons_ratio": {
+        "value": 0.3,
+        "source": "EN-1993-1-1",
+        "where": "3.2.6"
+      },
+      "design_allowables": null,
+      "strength_minimum": {
+        "source": "EN-10025-2",
+        "thickness_mm": [
+          3,
+          16
+        ],
+        "ReH_MPa": 235,
+        "Rm_MPa": 360
+      },
+      "fillet_weld": {
+        "beta_w": 0.8,
+        "source": "EN-1993-1-8"
+      }
+    },
+    {
+      "id": "s355j2",
+      "name": "Structural steel S355J2",
+      "family": "steel",
+      "designations": {
+        "EN": "1.0577"
+      },
+      "condition": "hot rolled",
+      "density": {
+        "value": 7850,
+        "source": "steel-density"
+      },
+      "youngs_modulus": {
+        "value": 210,
+        "source": "EN-1993-1-1",
+        "where": "3.2.6"
+      },
+      "poissons_ratio": {
+        "value": 0.3,
+        "source": "EN-1993-1-1",
+        "where": "3.2.6"
+      },
+      "design_allowables": null,
+      "strength_minimum": {
+        "source": "EN-10025-2",
+        "thickness_mm": [
+          3,
+          16
+        ],
+        "ReH_MPa": 355,
+        "Rm_MPa": 470
+      },
+      "fillet_weld": {
+        "beta_w": 0.9,
+        "source": "EN-1993-1-8"
+      }
     }
   ]
 }

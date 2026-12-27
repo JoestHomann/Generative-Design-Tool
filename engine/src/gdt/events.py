@@ -15,7 +15,8 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-PhaseName = Literal["optimizing", "proof on the mesh", "stress check", "proof against every shape"]
+PhaseName = Literal["optimizing", "proof on the mesh", "stress check", "proof against every shape",
+                    "one-piece parts", "welded strips", "finer mesh"]
 
 
 @dataclass(frozen=True)
