@@ -1,0 +1,37 @@
+{
+  "description": "Default time model: minutes = per_job + per_piece x pieces + per_unit x quantity. Rates with origin 'assumption' are placeholders until measured times replace them.",
+  "processes": {
+    "cut": {
+      "name": "Cut",
+      "unit": "m of cut edge",
+      "per_job_min": 0.0,
+      "per_piece_min": 0.5,
+      "per_unit_min": 0.5,
+      "origin": "assumption"
+    },
+    "deburr": {
+      "name": "Deburr",
+      "unit": "m of cut edge",
+      "per_job_min": 0.0,
+      "per_piece_min": 0.3,
+      "per_unit_min": 1.0,
+      "origin": "assumption"
+    },
+    "tack": {
+      "name": "Position and tack layers",
+      "unit": "layer joints",
+      "per_job_min": 0.0,
+      "per_piece_min": 1.0,
+      "per_unit_min": 0.0,
+      "origin": "assumption"
+    },
+    "weld": {
+      "name": "Weld layers together (3 mm fillet, 30 % of the outline)",
+      "unit": "m of weld",
+      "per_job_min": 0.0,
+      "per_piece_min": 0.0,
+      "per_unit_min": 3.81,
+      "origin": "Jarmai, Farkas, Marko (2001): 0.3258 a^2 min/m plus 30 % additional time, a = 3 mm"
+    }
+  }
+}

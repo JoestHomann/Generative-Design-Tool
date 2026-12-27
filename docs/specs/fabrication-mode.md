@@ -1,6 +1,6 @@
 # Spec: fabrication mode (material and labour)
 
-Status: draft for review · 2026-12-27 · Extends `docs/requirements.md`; the desktop app has its own spec
+Status: steps 1 to 3 of the build order implemented for the command line, the rest open · 2026-12-27 · Extends `docs/requirements.md`; the desktop app has its own spec
 
 ## Problem
 
@@ -31,13 +31,13 @@ Flat parts loaded in their plane, as in the topology mode. A part has one or mor
 
 Later: folded parts, parts with plates in several planes (ribs, box sections), bar and tube stock, nesting on real sheets, curved outlines.
 
-**Assumption A1:** flat parts come first because the solver, checker and app are two-dimensional. Folded and three-dimensional welded parts need a shell model, which is a separate and much larger step.
+**Decision (Joest Homann, 2026-12-27):** flat parts come first, because the solver, checker and app are two-dimensional. Folded and three-dimensional welded parts need a shell model, which is a separate and much larger step.
 
 ## Input
 
 ### Stock
 
-A stock library, `data/stock.json`, that the user can extend. A setup lists the stock it may use.
+A small stock library ships with the engine (`gdt/fabrication/data/stock.json`). A setup lists the stock it may use, by name or with its own entries.
 
 | Field | Meaning |
 | --- | --- |
@@ -46,12 +46,12 @@ A stock library, `data/stock.json`, that the user can extend. A setup lists the 
 | `form` | `plate` in the first version |
 | `thickness_mm` | Plate thickness |
 | `sheet_mm` | Optional sheet size; no piece may be larger |
-| `price_per_kg` | Used in the cost |
+| `price_EUR_per_kg` | Used in the cost |
 | `max_layers` | Optional limit on stacked layers |
 
 A part may mix thicknesses of one material. If several materials are allowed, each is solved separately and the cheapest part wins, so no mixed-material welds are proposed.
 
-The material library has no structural steel yet. S235 and S355 have to be added with a cited source.
+The material library has S235JR and S355J2 with the minimum strengths of EN 10025-2 for 3 to 16 mm.
 
 ### Processes and time model
 
@@ -109,7 +109,7 @@ The 5 % target can apply here too, with this narrower meaning. The app must neve
 - **One piece:** the checker lists the catalogue itself, recomputes the costs and confirms that every cheaper outline fails.
 - **Joined strips:** the engine stores its search tree. For each end of the tree it stores one multiplier per constraint. From these the checker computes a valid lower bound with plain arithmetic, without an optimizer, and confirms that the ends cover all cases. General MILP certificates work on the same principle (VIPR: Cheung, Gleixner and Steffy, 2017).
 
-HiGHS, the solver in SciPy, does not export its tree. The engine therefore needs its own small branch-and-bound around the linear programs.
+Joined strips are not implemented yet. HiGHS, the solver in SciPy, does not export its tree. The engine therefore needs its own small branch-and-bound around the linear programs.
 
 ## Experiment
 
@@ -131,13 +131,27 @@ What this shows:
 5. **An independent check is feasible.** For the 20.2 EUR strip part, a plain search tree with 56 ends proves a gap of 5.3 % in 24 s.
 6. **Size is the limit.** A 5 × 3 grid solves in seconds to minutes. A 5 × 5 grid (2,161 choices) still had a 40 % gap after 100 s. The first version needs stronger constraints or coarse-to-fine grids before it offers fine ones.
 
+### Result with the implemented mode
+
+`examples/plate_bracket.json` is the same bracket, now with the buckling check and the tool's own strength rule (yield at limit load, ultimate at 1.5 times that):
+
+| | |
+| --- | --- |
+| Part | One 5 mm plate, 200 mm high on the left and 160 mm on the right |
+| Labour and material | 2.8 min, 3.2 kg |
+| Buckling factor | 1.53, needed 1.5 |
+| Cheaper parts tested | 1,374, of which 127 fail only by buckling |
+| Time | 41 s to search, 24 s to check independently (one core) |
+
+Buckling sets the size of this part: stress reaches only 127 of 235 MPa.
+
 ## Technical decisions
 
 1. **Own setup kind.** A fabrication setup has `"mode": "fabrication"` and `schema_version` 2. Files without `mode` stay topology setups in version 1, unchanged.
 2. **Shared parts.** Envelope, keep-out regions, supports, loads and materials use the same format and the same drawing tools in both modes.
 3. **Own modules.** `gdt.fabrication` in the engine and a separate verifier in the checker. The checker still never imports the engine.
 4. **Own certificate kind.** It carries `"kind": "fabrication"`, the catalogue, rates, pieces, joints, work steps and proof data.
-5. **Whole-part buckling** needs a plate-bending model, which neither engine nor checker has. It is part of the first version.
+5. **Whole-part buckling** uses a plate-bending model in both engine and checker. Layers are only stitched together, so they are not counted as one thick plate. The checker decides buckling in a different way from the engine: by the signs of the pivots, not by an eigenvalue.
 
 ## In the desktop app
 
@@ -163,9 +177,8 @@ What this shows:
 
 ## Open questions
 
-1. **Kind of part:** flat only (A1), or are folded and three-dimensional welded parts what is really needed?
-2. **Processes and rates:** which processes are available, and what are realistic times?
-3. **Weighting:** are 60 EUR/h and 2 EUR/kg reasonable (A2), or should labour always come first?
+1. **Processes and rates:** which processes are available, and what are realistic times?
+2. **Weighting:** are 60 EUR/h and 2 EUR/kg reasonable (A2), or should labour always come first?
 
 ## Sources
 

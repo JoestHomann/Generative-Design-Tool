@@ -49,6 +49,33 @@ JSON, units mm / N / MPa. Origin bottom-left, y up. See [`examples/bracket.json`
 | `load_cases` | `name`, `weight`, `loads` (limit loads): `point` (`x_mm`, `y_mm`, `fx_N`, `fy_N`) or `edge` (`edge`, `from_mm`, `to_mm`, total `fx_N`, `fy_N`) |
 | `settings` | Optional: `max_iterations` (per mesh; large problems start on coarser meshes), `tolerance`, `factor_of_safety` (1.5), `fitting_factor` (1.15) |
 
+## Fabrication mode
+
+Instead of the stiffest shape for a given amount of material, this mode looks for the cheapest part, in material and labour, that can be cut from plate you have. `examples/plate_bracket.json` is a bracket from 5 mm steel plate:
+
+```
+gdt examples/plate_bracket.json --out runs/plate
+gdt-check runs/plate/certificate.json --materials data/materials.json
+```
+
+The report lists the pieces to cut, the work steps with minutes, the material, and the checks for strength and sideways buckling. **The default rates for cutting and deburring are placeholders.** Set your own under `processes`.
+
+The gap means something different here: it compares the part with a stated catalogue of parts, not with every shape. So far the catalogue holds parts cut in one piece, in one or more identical layers. Details: [`docs/specs/fabrication-mode.md`](docs/specs/fabrication-mode.md).
+
+`envelope`, regions, `supports`, `load_cases` as above, except:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version`, `mode` | `2`, `"fabrication"` |
+| `envelope` | `width_mm`, `height_mm`, `max_depth_mm` (all layers together) |
+| `element_size_mm` | Mesh for the strength and buckling checks |
+| `stock` | Names such as `"s235-plate-5"` (S235 and S355 in 3, 5, 8, 10 mm), or `{"id", "material", "form": "plate", "thickness_mm", "price_EUR_per_kg", "max_layers"?, "sheet_mm"?}` |
+| `processes` | Optional, per `cut`, `deburr`, `tack`, `weld`: `available`, `per_job_min`, `per_piece_min`, `per_unit_min` |
+| `weighting` | Optional: `labour_EUR_per_h` (60), `offcut_fraction` (0.15), `count_cut_outs` (false; true if cut-outs are scrap) |
+| `requirements` | Optional: `factor_of_safety` (1.5), `fitting_factor` (1.15), `max_deflection_mm` |
+| `catalogue` | Optional: `outline_step_mm` (a tenth of the height), `stations` (2 for straight edges, 3 for one bend per edge), `max_layers` (3), `min_web_mm` (twice the plate thickness), `max_analyses` (3000) |
+| `lateral_supports` | Optional rectangles with `hold`: `held` or `clamped`, against sideways movement. Without it, supports fixed in x and y count as clamped, rollers as held |
+
 ## Tests
 
 ```

@@ -1,0 +1,85 @@
+{
+  "description": "Stock the fabrication mode can use. Prices are placeholders, not quotes.",
+  "stock": [
+    {
+      "id": "s235-plate-3",
+      "name": "S235JR plate, 3 mm",
+      "material": {
+        "id": "s235jr"
+      },
+      "form": "plate",
+      "thickness_mm": 3.0,
+      "price_EUR_per_kg": 2.0
+    },
+    {
+      "id": "s235-plate-5",
+      "name": "S235JR plate, 5 mm",
+      "material": {
+        "id": "s235jr"
+      },
+      "form": "plate",
+      "thickness_mm": 5.0,
+      "price_EUR_per_kg": 2.0
+    },
+    {
+      "id": "s235-plate-8",
+      "name": "S235JR plate, 8 mm",
+      "material": {
+        "id": "s235jr"
+      },
+      "form": "plate",
+      "thickness_mm": 8.0,
+      "price_EUR_per_kg": 2.0
+    },
+    {
+      "id": "s235-plate-10",
+      "name": "S235JR plate, 10 mm",
+      "material": {
+        "id": "s235jr"
+      },
+      "form": "plate",
+      "thickness_mm": 10.0,
+      "price_EUR_per_kg": 2.0
+    },
+    {
+      "id": "s355-plate-3",
+      "name": "S355J2 plate, 3 mm",
+      "material": {
+        "id": "s355j2"
+      },
+      "form": "plate",
+      "thickness_mm": 3.0,
+      "price_EUR_per_kg": 2.0
+    },
+    {
+      "id": "s355-plate-5",
+      "name": "S355J2 plate, 5 mm",
+      "material": {
+        "id": "s355j2"
+      },
+      "form": "plate",
+      "thickness_mm": 5.0,
+      "price_EUR_per_kg": 2.0
+    },
+    {
+      "id": "s355-plate-8",
+      "name": "S355J2 plate, 8 mm",
+      "material": {
+        "id": "s355j2"
+      },
+      "form": "plate",
+      "thickness_mm": 8.0,
+      "price_EUR_per_kg": 2.0
+    },
+    {
+      "id": "s355-plate-10",
+      "name": "S355J2 plate, 10 mm",
+      "material": {
+        "id": "s355j2"
+      },
+      "form": "plate",
+      "thickness_mm": 10.0,
+      "price_EUR_per_kg": 2.0
+    }
+  ]
+}

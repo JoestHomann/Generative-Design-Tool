@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import fabrication
 from .verify import Check, Report
 from .verify import check as _check
 
@@ -28,7 +29,10 @@ def check(certificate: dict[str, Any] | str | Path, *,
         with open(material_library, encoding="utf-8") as fh:
             library = json.load(fh)
     if isinstance(certificate, dict):
-        return _check(certificate, library)
-    with open(certificate, encoding="utf-8") as fh:
-        data: dict[str, Any] = json.load(fh)
+        data = certificate
+    else:
+        with open(certificate, encoding="utf-8") as fh:
+            data = json.load(fh)
+    if data.get("kind") == "fabrication":
+        return fabrication.check(data, library)
     return _check(data, library)

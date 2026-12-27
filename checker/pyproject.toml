@@ -7,7 +7,7 @@ name = "gdt-check"
 version = "0.1.0"
 description = "Standalone checker for Generative Design Tool certificates. Shares no code with the engine."
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26", "scipy>=1.11"]
+dependencies = ["numpy>=1.26", "scipy>=1.11", "shapely>=2.0"]
 
 [project.scripts]
 gdt-check = "gdt_check.cli:main"

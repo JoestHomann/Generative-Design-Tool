@@ -112,6 +112,12 @@ def _pick_allowables(m: dict[str, Any], override: dict[str, Any] | None
         warn = ["Allowables from MIL-HDBK-5J (superseded by MMPDS; not valid for certification)."]
         return Allowables(float(e["Fty_min_MPa"]), float(e["Ftu_min_MPa"]), e["basis"], desc,
                           True), warn
+    minimum = m.get("strength_minimum")
+    if minimum:
+        lo, hi = minimum["thickness_mm"]
+        return Allowables(float(minimum["ReH_MPa"]), float(minimum["Rm_MPa"]), "specified minimum",
+                          f"{minimum['source']}, thickness {lo:g} to {hi:g} mm", False), [
+            f"{m['name']}: strengths are the minimum values of the delivery standard."]
     typical = m.get("strength_typical") or []
     if typical:
         y = min(float(t["Rp02_MPa"]) for t in typical)
