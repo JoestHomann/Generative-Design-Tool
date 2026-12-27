@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._version import __version__ as _version
-from . import bounds, faded_bound, fem, linsolve, shape_bounds, topology
+from . import bounds, events, faded_bound, fem, linsolve, shape_bounds, topology
 from .binarize import Binary
 from .optimizer import OptimizerResult
 from .setup import Problem
@@ -90,6 +90,7 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
         cert["stress_check"] = None
         return cert
 
+    events.emit(events.Phase("proof on the mesh"))
     sol = model.solve(design.astype(float) * problem.material.youngs_modulus_MPa)
     ub = model.compliance(sol)
     lb = bounds.lower_bound(problem, model)
@@ -132,8 +133,10 @@ def build(problem: Problem, model: fem.Model, binary: Binary,
                           f"{lb_adj:.6g} N mm; this design's compliance is {ub:.6g} N mm, "
                           f"at most {100 * gap:.2f} % above the best possible."),
         }
+    events.emit(events.Phase("stress check"))
     cert["stress_check"] = stress.check(problem, model, design, sol)
     model.release()
+    events.emit(events.Phase("proof against every shape"))
     cert["shape_bounds"] = _shape_bounds(problem, design)
     return cert
 

@@ -14,7 +14,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import convolve
 
-from . import fem
+from . import events, fem
 from .setup import Problem
 
 FloatArray = NDArray[np.float64]
@@ -167,6 +167,7 @@ def run(problem: Problem, model: fem.Model, progress: Progress | None = None,
             last_complete_x = x.copy()
             if progress:
                 progress(it, compliance, float(physical(x, beta)[1].mean()), change)
+            events.emit(events.Design(problem.nx, problem.ny, xp))
             history.append(compliance)
             settled = change < problem.settings.tolerance
             if stage < len(stages) - 1:

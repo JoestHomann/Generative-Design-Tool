@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -105,6 +106,18 @@ _TOP_KEYS = {
     "keep_out_regions": False, "supports": True, "load_cases": True, "settings": False,
 }
 _SETTINGS_KEYS = {"max_iterations", "tolerance", "factor_of_safety", "fitting_factor"}
+_ENVELOPE_KEYS = {"width_mm": True, "height_mm": True, "thickness_mm": True}
+_MESH_KEYS = {"nx": True, "ny": True}
+_CUSTOM_KEYS = {"name": True, "youngs_modulus_GPa": True, "poissons_ratio": True,
+                "density_kg_m3": True, "yield_MPa": False, "ultimate_MPa": False}
+_RECT_KEYS = {"shape": True, "x_mm": True, "y_mm": True, "width_mm": True, "height_mm": True}
+_CIRCLE_KEYS = {"shape": True, "cx_mm": True, "cy_mm": True, "r_mm": True}
+_SUPPORT_KEYS = {"x_mm": True, "y_mm": True, "width_mm": True, "height_mm": True, "fix": True}
+_LOAD_CASE_KEYS = {"name": True, "weight": True, "loads": True}
+_POINT_KEYS = {"type": True, "x_mm": True, "y_mm": True, "fx_N": True, "fy_N": True}
+_EDGE_KEYS = {"type": True, "edge": True, "from_mm": True, "to_mm": True, "fx_N": True,
+              "fy_N": True}
+_TEXT_KEYS = {"name", "shape", "type", "edge", "fix"}
 
 
 def load(source: dict[str, Any] | str | Path) -> dict[str, Any]:
@@ -127,9 +140,9 @@ def parse(raw: dict[str, Any], library: dict[str, Any],
         raise SetupError([f"schema_version: expected {SCHEMA_VERSION}, got {raw['schema_version']}"])
 
     env = raw["envelope"]
-    _check_keys(env, {"width_mm": True, "height_mm": True, "thickness_mm": True}, "envelope", issues)
+    _check_keys(env, _ENVELOPE_KEYS, "envelope", issues)
     msh = raw["mesh"]
-    _check_keys(msh, {"nx": True, "ny": True}, "mesh", issues)
+    _check_keys(msh, _MESH_KEYS, "mesh", issues)
     settings_raw = raw.get("settings", {})
     for k in settings_raw:
         if k not in _SETTINGS_KEYS:
@@ -161,10 +174,7 @@ def parse(raw: dict[str, Any], library: dict[str, Any],
     material_issues: list[str] = []
     if isinstance(mspec, dict) and "custom" in mspec:
         _check_keys(mspec, {"custom": True}, "material", material_issues)
-        _check_keys(mspec["custom"], {"name": True, "youngs_modulus_GPa": True,
-                                      "poissons_ratio": True, "density_kg_m3": True,
-                                      "yield_MPa": False, "ultimate_MPa": False},
-                    "material.custom", material_issues)
+        _check_keys(mspec["custom"], _CUSTOM_KEYS, "material.custom", material_issues)
     else:
         _check_keys(mspec, {"id": True, "allowable": False}, "material", material_issues)
     if not material_issues:
@@ -199,10 +209,10 @@ def parse(raw: dict[str, Any], library: dict[str, Any],
     # Nodes that touch at least one element that may hold material.
     node_ok = np.zeros((ny + 1) * (nx + 1), dtype=bool)
     usable = ~keep_out
-    for e in np.flatnonzero(usable):
-        i, j = e % nx, e // nx
-        for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
-            node_ok[(j + dj) * (nx + 1) + i + di] = True
+    elements = np.flatnonzero(usable)
+    first = elements // nx * (nx + 1) + elements % nx
+    for offset in (0, 1, nx + 1, nx + 2):
+        node_ok[first + offset] = True
 
     nnx, nny = nx + 1, ny + 1
     node_x = np.tile(np.arange(nnx) * h, nny)
@@ -214,8 +224,7 @@ def parse(raw: dict[str, Any], library: dict[str, Any],
                       "move freely (rigid-body motion)")
     for i, sup in enumerate(supports):
         name = f"supports[{i}]"
-        if not _check_keys(sup, {"x_mm": True, "y_mm": True, "width_mm": True,
-                                 "height_mm": True, "fix": True}, name, issues):
+        if not _check_keys(sup, _SUPPORT_KEYS, name, issues):
             continue
         if sup["fix"] not in ("x", "y", "xy"):
             issues.append(f"{name}.fix: must be 'x', 'y' or 'xy'")
@@ -243,7 +252,7 @@ def parse(raw: dict[str, Any], library: dict[str, Any],
         issues.append("load_cases: at least one load case is required")
     for c, lc in enumerate(raw["load_cases"]):
         cname = f"load_cases[{c}]"
-        if not _check_keys(lc, {"name": True, "weight": True, "loads": True}, cname, issues):
+        if not _check_keys(lc, _LOAD_CASE_KEYS, cname, issues):
             continue
         if not isinstance(lc["weight"], (int, float)) or lc["weight"] <= 0:
             issues.append(f"{cname}.weight: must be > 0")
@@ -284,6 +293,79 @@ def coarser(problem: Problem) -> Problem | None:
         return None
 
 
+def item_of(issue: str) -> str:
+    """Path of the item an issue starts with, such as "supports[1]" or "load_cases[0].loads[2]"."""
+    match = re.match(r"[a-z_]+(\[\d+\])?(\.loads\[\d+\])?", issue)
+    return match.group() if match else ""
+
+
+def format_issues(raw: Any) -> list[str]:
+    """Missing or unknown fields and values of the wrong kind. Unlike parse(), this looks at
+    the whole file and says nothing about whether the setup makes sense."""
+    issues: list[str] = []
+    if not _check_keys(raw, _TOP_KEYS, "setup", issues):
+        return issues
+    if raw["schema_version"] != SCHEMA_VERSION:
+        return [f"schema_version: expected {SCHEMA_VERSION}, got {raw['schema_version']}"]
+
+    def fields(obj: Any, spec: dict[str, bool], name: str) -> None:
+        if not _check_keys(obj, spec, name, issues):
+            return
+        for key, value in obj.items():
+            if key in _TEXT_KEYS:
+                if not isinstance(value, str):
+                    issues.append(f"{name}.{key}: must be text")
+            elif key != "loads":
+                number(value, f"{name}.{key}")
+
+    def number(value: Any, name: str) -> None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            issues.append(f"{name}: must be a number")
+
+    def entries(obj: dict[str, Any], key: str, name: str) -> list[tuple[str, Any]]:
+        value = obj.get(key, [])
+        if not isinstance(value, list):
+            issues.append(f"{name}: must be a list")
+            return []
+        return [(f"{name}[{i}]", v) for i, v in enumerate(value)]
+
+    def one_of(obj: Any, key: str, choices: tuple[str, ...], name: str) -> bool:
+        if isinstance(obj, dict) and obj.get(key) in choices:
+            return True
+        issues.append(f"{name}.{key}: must be " + " or ".join(f"'{c}'" for c in choices))
+        return False
+
+    fields(raw["envelope"], _ENVELOPE_KEYS, "envelope")
+    fields(raw["mesh"], _MESH_KEYS, "mesh")
+    number(raw["material_budget"], "material_budget")
+    number(raw["min_member_size_mm"], "min_member_size_mm")
+    fields(raw.get("settings", {}), dict.fromkeys(_SETTINGS_KEYS, False), "settings")
+    material = raw["material"]
+    if isinstance(material, dict) and "custom" in material:
+        fields(material["custom"], _CUSTOM_KEYS, "material.custom")
+    else:
+        _check_keys(material, {"id": True, "allowable": False}, "material", issues)
+    for name, region in entries(raw, "preserved_regions", "preserved_regions"):
+        if one_of(region, "shape", ("rect",), name):
+            fields(region, _RECT_KEYS, name)
+    for name, region in entries(raw, "keep_out_regions", "keep_out_regions"):
+        if one_of(region, "shape", ("rect", "circle"), name):
+            fields(region, _RECT_KEYS if region["shape"] == "rect" else _CIRCLE_KEYS, name)
+    for name, support in entries(raw, "supports", "supports"):
+        if one_of(support, "fix", ("x", "y", "xy"), name):
+            fields(support, _SUPPORT_KEYS, name)
+    for name, case in entries(raw, "load_cases", "load_cases"):
+        fields(case, _LOAD_CASE_KEYS, name)
+        for where, load in entries(case if isinstance(case, dict) else {}, "loads",
+                                   f"{name}.loads"):
+            if one_of(load, "type", ("point", "edge"), where):
+                fields(load, _POINT_KEYS if load["type"] == "point" else _EDGE_KEYS, where)
+                if load["type"] == "edge":
+                    one_of(load, "edge", ("left", "right", "bottom", "top"), where)
+    return issues
+
+
 def _check_keys(obj: Any, spec: dict[str, bool], name: str, issues: list[str]) -> bool:
     if not isinstance(obj, dict):
         issues.append(f"{name}: must be an object")
@@ -316,15 +398,13 @@ def _region_mask(reg: Any, name: str, ecx: NDArray[np.float64], ecy: NDArray[np.
                                                     else "'rect'"))
         return None
     if reg["shape"] == "rect":
-        if not _check_keys(reg, {"shape": True, "x_mm": True, "y_mm": True, "width_mm": True,
-                                 "height_mm": True}, name, issues):
+        if not _check_keys(reg, _RECT_KEYS, name, issues):
             return None
         rect: NDArray[np.bool_] = (
             (ecx >= reg["x_mm"] - GEOM_TOL) & (ecx <= reg["x_mm"] + reg["width_mm"] + GEOM_TOL)
             & (ecy >= reg["y_mm"] - GEOM_TOL) & (ecy <= reg["y_mm"] + reg["height_mm"] + GEOM_TOL))
         return rect
-    if not _check_keys(reg, {"shape": True, "cx_mm": True, "cy_mm": True, "r_mm": True},
-                       name, issues):
+    if not _check_keys(reg, _CIRCLE_KEYS, name, issues):
         return None
     mask: NDArray[np.bool_] = ((ecx - reg["cx_mm"]) ** 2 + (ecy - reg["cy_mm"]) ** 2
                                <= reg["r_mm"] ** 2 + GEOM_TOL)
@@ -338,8 +418,7 @@ def _apply_load(ld: Any, name: str, f: NDArray[np.float64], nx: int, ny: int, h:
         issues.append(f"{name}.type: must be 'point' or 'edge'")
         return
     if ld["type"] == "point":
-        if not _check_keys(ld, {"type": True, "x_mm": True, "y_mm": True, "fx_N": True,
-                                "fy_N": True}, name, issues):
+        if not _check_keys(ld, _POINT_KEYS, name, issues):
             return
         i, j = round(ld["x_mm"] / h), round(ld["y_mm"] / h)
         if not (0 <= i <= nx and 0 <= j <= ny):
@@ -353,8 +432,7 @@ def _apply_load(ld: Any, name: str, f: NDArray[np.float64], nx: int, ny: int, h:
         f[2 * node] += ld["fx_N"]
         f[2 * node + 1] += ld["fy_N"]
         return
-    if not _check_keys(ld, {"type": True, "edge": True, "from_mm": True, "to_mm": True,
-                            "fx_N": True, "fy_N": True}, name, issues):
+    if not _check_keys(ld, _EDGE_KEYS, name, issues):
         return
     edge = ld["edge"]
     if edge not in ("left", "right", "bottom", "top"):
