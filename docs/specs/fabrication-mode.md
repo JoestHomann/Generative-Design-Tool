@@ -94,7 +94,7 @@ The cheaper of the two is the result, and the smaller of the two lower bounds ap
 
 ## What the proof covers
 
-**Claim:** *no part in the stated catalogue that meets the stated requirements costs more than x % less, under the stated rates.* The catalogue is named in the certificate: stock, layers, outlines, strip widths, grid and processes.
+**Claim:** *under the stated rates, this part costs at most x % more than the cheapest part in the stated catalogue that meets the stated requirements.* The gap is `(cost − lower bound) / lower bound`, as in the topology mode. The catalogue is named in the certificate: stock, layers, outlines, strip widths, grid and processes.
 
 It does **not** claim:
 
@@ -119,8 +119,8 @@ Bracket 400 × 200 mm from 5 mm S235 plate, 25 mm radius keep-out in the middle,
 | --- | --- | --- | --- |
 | One tapered piece, 200 mm high on the left and 100 mm on the right | 3.0 min | 2.6 kg | Best of 1,452 outlines by stress; 400 cheaper ones failed, 2 s |
 | Two strips, lower one doubled, least cost | 16.1 min | 2.05 kg | Best in the catalogue, 10 s |
-| Strips, 20 EUR/kg instead of 2 | 18.7 min | 1.67 kg | Gap 26 % after 25 s |
-| Strips, almost only material counted | 24.1 min | 1.14 kg | Gap 13 % after 25 s |
+| Strips, 20 EUR/kg instead of 2 | 18.7 min | 1.67 kg | Gap 35 % after 25 s |
+| Strips, almost only material counted | 24.1 min | 1.14 kg | Gap 15 % after 25 s |
 
 What this shows:
 
@@ -128,8 +128,8 @@ What this shows:
 2. **One-piece parts must compete.** With these rates the single cut piece needs a fifth of the labour of the best welded part. A tool that only offered welded frames would give poor advice.
 3. **Buckling decides.** The table's one-piece part was not checked for buckling. A textbook estimate for a plain 200 mm high, 5 mm thick cantilever plate gives a critical load of about 13.6 kN, below the 15 kN needed at ultimate load. Thin plate therefore needs a buckling check of the whole part before any result is shown, or the tool will recommend parts that fold sideways.
 4. **Joints must be stable.** Equilibrium alone allowed two strips in line that would buckle at their shared joint. A small sideways force at every used joint rules this out, and is included in the figures above.
-5. **An independent check is feasible.** For the 20.2 EUR strip part, a plain search tree with 56 ends proves a gap of 5 % in 24 s.
-6. **Size is the limit.** A 5 × 3 grid solves in seconds to minutes. A 5 × 5 grid (2,161 choices) still had a 29 % gap after 100 s. The first version needs stronger constraints or coarse-to-fine grids before it offers fine ones.
+5. **An independent check is feasible.** For the 20.2 EUR strip part, a plain search tree with 56 ends proves a gap of 5.3 % in 24 s.
+6. **Size is the limit.** A 5 × 3 grid solves in seconds to minutes. A 5 × 5 grid (2,161 choices) still had a 40 % gap after 100 s. The first version needs stronger constraints or coarse-to-fine grids before it offers fine ones.
 
 ## Technical decisions
 
