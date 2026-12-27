@@ -17,3 +17,4 @@ type-checked. Run them from the repository root with `PYTHONPATH=research:engine
 | `gap_shares.py` | Shares of the gap for three kinds of supports |
 | `many_starts.py`, `laminate_starts.py` | Many uniform starts, and starts from the micro-structured part |
 | `pic.py` | Pictures of designs |
+| `strip_parts.py`, `sheet_parts.py` | Fabrication mode: cheapest part from 5 mm plate, welded from strips or cut in one piece |

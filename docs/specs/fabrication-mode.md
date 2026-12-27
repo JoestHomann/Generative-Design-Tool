@@ -1,0 +1,174 @@
+# Spec: fabrication mode (material and labour)
+
+Status: draft for review · 2026-12-27 · Extends `docs/requirements.md`; the desktop app has its own spec
+
+## Problem
+
+Topology optimization answers "what is the stiffest shape for this amount of material?". In a workshop the question is often a different one: "I have 5 mm steel plate. What is the least material and work that gives a part that holds?" The answer has to consist of pieces that can be cut from that plate, and it needs an estimate of the work steps and their duration.
+
+## Solution
+
+A second mode next to topology optimization. The user defines the available stock, the allowed processes and what the part must withstand. The tool returns:
+
+- the part as a list of pieces to cut and joints to make,
+- the work steps in order, each with its quantity and estimated minutes,
+- material used, including offcut allowance, and total labour,
+- a proven statement of how much cheaper any other part in the searched catalogue could be.
+
+| | Topology mode (today) | Fabrication mode |
+| --- | --- | --- |
+| Given | Material budget | Required strength, optional deflection limit |
+| Minimized | Compliance | Cost = labour time × hourly rate + material × price |
+| Thickness | One free number | Whole layers of the available plates |
+| Compared with | Every shape in the envelope | Every part in a stated catalogue |
+
+## Scope of the first version
+
+Flat parts loaded in their plane, as in the topology mode. A part has one or more layers of plate. Two kinds of construction compete:
+
+1. **One piece:** an outline cut from plate, with cut-outs, in one or more identical layers.
+2. **Joined strips:** straight strips of plate, welded or bolted where they meet.
+
+Later: folded parts, parts with plates in several planes (ribs, box sections), bar and tube stock, nesting on real sheets, curved outlines.
+
+**Assumption A1:** flat parts come first because the solver, checker and app are two-dimensional. Folded and three-dimensional welded parts need a shell model, which is a separate and much larger step.
+
+## Input
+
+### Stock
+
+A stock library, `data/stock.json`, that the user can extend. A setup lists the stock it may use.
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `name` | For example `s235-plate-5` |
+| `material` | Entry of the material library, or a custom material |
+| `form` | `plate` in the first version |
+| `thickness_mm` | Plate thickness |
+| `sheet_mm` | Optional sheet size; no piece may be larger |
+| `price_per_kg` | Used in the cost |
+| `max_layers` | Optional limit on stacked layers |
+
+A part may mix thicknesses of one material. If several materials are allowed, each is solved separately and the cheapest part wins, so no mixed-material welds are proposed.
+
+The material library has no structural steel yet. S235 and S355 have to be added with a cited source.
+
+### Processes and time model
+
+Every work step takes
+
+    minutes = fixed time per job + time per piece × pieces + time per unit × quantity
+
+The user switches off processes they do not have and can overwrite every rate. A part that needs a missing process is not in the catalogue.
+
+| Step | Quantity | Rate used in the experiments | Origin |
+| --- | --- | --- | --- |
+| Cut | m of cut edge, inner and outer | 0.5 min per piece, 0.5 min/m | Assumption |
+| Deburr | m of cut edge | 0.3 min per piece, 1.0 min/m | Assumption |
+| Position and tack | Strip ends, used joints | 1.0 min each | Assumption |
+| Weld, 3 mm fillet | m of weld | 0.3258 · a² min/m plus 30 %, a in mm: 3.8 min/m | Jármai, Farkas and Markó (2001) |
+| Drill, bolt, straighten, coat | Holes, bolts, pieces, m² | Not modelled yet | To be added |
+
+Rates marked as assumptions are placeholders. They show the method works; they do not describe any particular workshop. The result says which rates are still defaults. Entering measured times for a few real parts is the most useful calibration.
+
+### Requirements on the part
+
+- **Strength:** yield at limit load and ultimate at ultimate load, with the existing factor of safety and fitting factor.
+- **Buckling:** at ultimate load, see below.
+- **Deflection:** optional limit at the loads.
+- Envelope, keep-out regions, supports and load cases as today. The envelope's thickness becomes the largest allowed depth.
+
+### Weighting material against labour
+
+The objective is one cost: labour at an hourly rate plus material at a price per kg. The two extremes, least material and least labour, are the same calculation with one term switched off. The result shows the trade-off between them as a small set of parts, so the user can choose without knowing exact rates.
+
+**Assumption A2:** defaults of 60 EUR/h and 2 EUR/kg, both editable. Material counts as the area of the pieces plus 15 % offcut. For a one-piece part, an inner cut-out therefore saves material on paper. If the cut-out is scrap in practice, a setting counts the full outline.
+
+## How the search works
+
+**One piece.** The outlines form a finite list. Material and work of each follow from its geometry without a stress analysis. The list is sorted by cost and tested from the cheapest upwards. The first part that meets every requirement is the best one in the list, because all cheaper ones were tested and failed.
+
+**Joined strips.** All candidate strips between points of a grid, each with a width and number of layers, form a mixed-integer linear program. Choosing a strip and using a joint are yes/no variables with their material and minutes as costs. Equilibrium holds for every load case; each strip force stays within its yield and buckling limits. The branch-and-bound search returns the best part and a lower bound for all others. Deflection limits fit in as well: energy is convex in the strip forces, so tangents approximate it from below and keep the lower bound valid. This follows known work on truss layouts (Fairclough and Gilbert, 2020).
+
+The cheaper of the two is the result, and the smaller of the two lower bounds applies to both.
+
+## What the proof covers
+
+**Claim:** *no part in the stated catalogue that meets the stated requirements costs more than x % less, under the stated rates.* The catalogue is named in the certificate: stock, layers, outlines, strip widths, grid and processes.
+
+It does **not** claim:
+
+- **Every shape.** The proof of ADR 0001 rests on a fixed amount of material and on stiffness. It does not carry over to labour and strength. A finer catalogue can contain a cheaper part.
+- **True minutes.** The proof is only as good as the rates. If all rates are off by the same factor, the ranking by labour alone stays; if they are off relative to each other, another part may be better.
+- **Strength of the real part.** Strength comes from the same kind of stress analysis as today's stress check. For one-piece parts, rejecting a cheaper outline also depends on that analysis, so the certificate names mesh and method.
+
+The 5 % target can apply here too, with this narrower meaning. The app must never show the two kinds of gap under the same heading.
+
+### Independent check
+
+- **One piece:** the checker lists the catalogue itself, recomputes the costs and confirms that every cheaper outline fails.
+- **Joined strips:** the engine stores its search tree. For each end of the tree it stores one multiplier per constraint. From these the checker computes a valid lower bound with plain arithmetic, without an optimizer, and confirms that the ends cover all cases. General MILP certificates work on the same principle (VIPR: Cheung, Gleixner and Steffy, 2017).
+
+HiGHS, the solver in SciPy, does not export its tree. The engine therefore needs its own small branch-and-bound around the linear programs.
+
+## Experiment
+
+Bracket 400 × 200 mm from 5 mm S235 plate, 25 mm radius keep-out in the middle, held on the left, 10 kN down or 6 kN outward on the right. Factor 1.5 on yield, which is stricter than the tool's rule. All rates as above. Scripts: `research/sheet_parts.py`, `research/strip_parts.py`.
+
+| Part | Labour | Material | Proven |
+| --- | --- | --- | --- |
+| One tapered piece, 200 mm high on the left and 100 mm on the right | 3.0 min | 2.6 kg | Best of 1,452 outlines by stress; 400 cheaper ones failed, 2 s |
+| Two strips, lower one doubled, least cost | 16.1 min | 2.05 kg | Best in the catalogue, 10 s |
+| Strips, 20 EUR/kg instead of 2 | 18.7 min | 1.67 kg | Gap 26 % after 25 s |
+| Strips, almost only material counted | 24.1 min | 1.14 kg | Gap 13 % after 25 s |
+
+What this shows:
+
+1. **The trade-off is large.** Among the strip parts, the least material takes about 50 % more labour, and the least labour about 80 % more material.
+2. **One-piece parts must compete.** With these rates the single cut piece needs a fifth of the labour of the best welded part. A tool that only offered welded frames would give poor advice.
+3. **Buckling decides.** The table's one-piece part was not checked for buckling. A textbook estimate for a plain 200 mm high, 5 mm thick cantilever plate gives a critical load of about 13.6 kN, below the 15 kN needed at ultimate load. Thin plate therefore needs a buckling check of the whole part before any result is shown, or the tool will recommend parts that fold sideways.
+4. **Joints must be stable.** Equilibrium alone allowed two strips in line that would buckle at their shared joint. A small sideways force at every used joint rules this out, and is included in the figures above.
+5. **An independent check is feasible.** For the 20.2 EUR strip part, a plain search tree with 56 ends proves a gap of 5 % in 24 s.
+6. **Size is the limit.** A 5 × 3 grid solves in seconds to minutes. A 5 × 5 grid (2,161 choices) still had a 29 % gap after 100 s. The first version needs stronger constraints or coarse-to-fine grids before it offers fine ones.
+
+## Technical decisions
+
+1. **Own setup kind.** A fabrication setup has `"mode": "fabrication"` and `schema_version` 2. Files without `mode` stay topology setups in version 1, unchanged.
+2. **Shared parts.** Envelope, keep-out regions, supports, loads and materials use the same format and the same drawing tools in both modes.
+3. **Own modules.** `gdt.fabrication` in the engine and a separate verifier in the checker. The checker still never imports the engine.
+4. **Own certificate kind.** It carries `"kind": "fabrication"`, the catalogue, rates, pieces, joints, work steps and proof data.
+5. **Whole-part buckling** needs a plate-bending model, which neither engine nor checker has. It is part of the first version.
+
+## In the desktop app
+
+- Setup: choose the mode first. Fabrication mode replaces material budget, minimum member size and mesh by stock, processes with rates, requirements and weighting.
+- Result: the part with its pieces, a cutting list, the work steps with minutes, material and labour, the trade-off, and the gap with the words "within this catalogue".
+
+## Build order
+
+1. Stock, processes and time model with the work-step list. Structural steels in the library.
+2. One-piece parts with strength and whole-part buckling. Usable from here on, from the command line.
+3. Checker for one-piece parts.
+4. Joined strips with own search tree, and their checker.
+5. Trade-off between material and labour.
+6. App integration.
+
+## Acceptance
+
+- For the bracket above, the tool returns a part from 5 mm plate, its cutting list and its work steps, and the checker confirms the claim.
+- Small catalogues solved by trying every part give the same optimum.
+- Removing a process never returns a part that needs it.
+- Every reported part passes strength and buckling when re-analysed on a finer mesh.
+- Sheet stock of 5 mm never leads to a thickness that is not a multiple of 5 mm.
+
+## Open questions
+
+1. **Kind of part:** flat only (A1), or are folded and three-dimensional welded parts what is really needed?
+2. **Processes and rates:** which processes are available, and what are realistic times?
+3. **Weighting:** are 60 EUR/h and 2 EUR/kg reasonable (A2), or should labour always come first?
+
+## Sources
+
+- Jármai, Farkas, Markó: Economy of a high power welding technology, IIW Doc. XV-1095-01 (2001), welding time formula: https://core.ac.uk/download/163098758.pdf
+- Fairclough, Gilbert: Layout optimization of simplified trusses using mixed integer linear programming with runtime generation of constraints (2020): https://doi.org/10.1007/s00158-019-02449-7
+- Cheung, Gleixner, Steffy: Verifying integer programming results (2017): https://arxiv.org/abs/1611.08832
