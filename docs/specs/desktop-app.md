@@ -1,6 +1,6 @@
 # Spec: desktop app
 
-Status: draft for review · 2026-12-25 · Follows the phase 1 spec (issue #1)
+Status: approved and built (first version) · 2026-12-27 · Follows the phase 1 spec (issue #1)
 
 ## Problem
 
@@ -72,9 +72,10 @@ One window with three modes along the top: **Setup**, **Run**, **Result**. The d
 | Each problem carries the path of its item, such as `supports[1]` | Clicking a message has to select the item |
 | Progress events with phase, mesh level and, a few times per second at most, the density field | Today's callback gives four numbers and no design, and is silent during the proof |
 | A stop request that works from another process | Today it relies on Ctrl+C |
-| Material library shipped inside the package | It is found through the repository path today, which breaks once installed |
 
 The command line and the certificate format stay as they are.
+
+Left for the installer: the material library is found through the repository, so the app has to be installed with `pip install -e` for now.
 
 ### Measured on two cloud cores
 
@@ -107,6 +108,6 @@ This is why the proof needs its own phase in the display, and why Stop cannot be
 - The window reacts within 100 ms during a run on 1280 × 640 elements.
 - For the same setup, app and command line give the same design and the same bounds.
 
-## Open question
+## Decision: no STL in the first version
 
-Should the first version also export STL? The requirements list it as "should". It is left out here because smoothing moves the boundary, so the certificate would no longer describe the exported part exactly. That needs its own decision.
+The requirements list STL export as "should". It is left out because smoothing moves the boundary, so the certificate would no longer describe the exported part exactly. That needs its own decision.

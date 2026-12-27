@@ -9,10 +9,20 @@ Requirements and decisions: [`docs/requirements.md`](docs/requirements.md). Mate
 Python 3.11 or newer.
 
 ```
-pip install -e engine -e checker
+pip install -e engine -e checker -e app
 ```
 
-## Run
+Leave out `-e app` if you only need the command line.
+
+## Desktop app
+
+```
+gdt-app
+```
+
+Draw the part under **Setup**, press **Run optimization**, and judge it under **Result**. `gdt-app examples/bracket.json` opens a setup directly. Setups and results are the same files as on the command line. What the app does and why: [`docs/specs/desktop-app.md`](docs/specs/desktop-app.md).
+
+## Command line
 
 ```
 gdt examples/beam.json --out runs/beam
@@ -52,7 +62,7 @@ JSON, units mm / N / MPa. Origin bottom-left, y up. See [`examples/bracket.json`
 ## Tests
 
 ```
-pip install pytest mypy
+pip install pytest pytest-qt mypy
 pytest            # fast suite
 pytest -m slow    # 200 x 100 performance benchmark
 mypy

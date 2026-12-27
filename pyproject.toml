@@ -1,11 +1,11 @@
 [tool.pytest.ini_options]
-pythonpath = ["engine/src", "checker/src"]
+pythonpath = ["engine/src", "checker/src", "app/src"]
 testpaths = ["tests"]
 markers = ["slow: long-running benchmark (run with -m slow)"]
 addopts = "-m 'not slow'"
 
 [tool.mypy]
 python_version = "3.12"
-files = ["engine/src", "checker/src"]
+files = ["engine/src", "checker/src", "app/src"]
 strict = true
 ignore_missing_imports = true
